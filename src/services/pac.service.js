@@ -15,27 +15,86 @@ function getValue(field) {
 }
 
 /**
+ * Obtiene la fecha actual en formato YYYY-MM-DD en zona horaria de México.
+ */
+function getFechaMexico() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+}
+
+/**
+ * Determina si el WSDL de FACTE espera el campo 'username' (según manual) o 'usuario'.
+ */
+function resolveUserField(client) {
+  try {
+    const desc = JSON.stringify(client.describe() || {});
+    if (desc.includes('"username"')) return 'username';
+    if (desc.includes('"usuario"')) return 'usuario';
+  } catch (_) {
+    // Ignorar error de introspección
+  }
+  return 'username';
+}
+
+/**
+ * Resuelve la URL WSDL de FACTE según la operación solicitada:
+ * - 'timbrado': CFDI sin complementos (conector.php?wsdl)
+ * - 'pagos': Complemento de Pagos (rec_pagos/conector.php?wsdl)
+ * - 'cancelacion': Descarga y cancelación (conectorcd.php?wsdl)
+ */
+function resolveWsdlUrl(tipo = 'timbrado') {
+  const isProd = process.env.NODE_ENV === 'production';
+  const baseTimbrado = process.env.FACTE_WSDL_URL || (isProd ? '' : 'https://desarrollo.facte.mx/cfdi4/facturacion/conector.php?wsdl');
+
+  if (tipo === 'pagos') {
+    if (process.env.FACTE_PAGOS_WSDL_URL) return process.env.FACTE_PAGOS_WSDL_URL;
+    return baseTimbrado ? baseTimbrado.replace('/facturacion/conector.php', '/rec_pagos/conector.php') : '';
+  }
+  if (tipo === 'cancelacion') {
+    if (process.env.FACTE_CANCEL_WSDL_URL) return process.env.FACTE_CANCEL_WSDL_URL;
+    return baseTimbrado ? baseTimbrado.replace('/facturacion/conector.php', '/facturacion/conectorcd.php') : '';
+  }
+  return baseTimbrado;
+}
+
+/**
  * Envía la información de la factura al WebService de FACTE.mx mediante SOAP
  * según la especificación técnica de la documentación (SOAP Web Service CFDI 4.0).
  * 
  * Parámetros esperados por FACTE WebService:
- * - usuario: String (ej. "pruebacombustible")
+ * - username: String (ej. "pruebacombustible")
  * - password: String (ej. "pruebacombustible")
  * - infocfdi: String (Cadena estructurada separada por $)
  * 
  * @param {Object} payloadFacte - Objeto JSON con los datos de la factura.
- * @returns {Object} Respuesta con el UUID y el XML timbrado.
+ * @returns {Object} Respuesta con el UUID, XML timbrado y PDF en base64.
  */
 exports.timbrarComprobante = async (payloadFacte) => {
-  const username = process.env.FACTE_USER || 'pruebacombustible';
-  const password = process.env.FACTE_PASSWORD || 'pruebacombustible';
-  const wsdlUrl = process.env.FACTE_WSDL_URL || 'https://desarrollo.facte.mx/cfdi4/facturacion/conector.php?wsdl';
+  const allowMock = process.env.FACTE_ALLOW_MOCK === 'true';
+  const isProd = process.env.NODE_ENV === 'production';
+
+  const username = process.env.FACTE_USER || (isProd ? '' : 'pruebacombustible');
+  const password = process.env.FACTE_PASSWORD || (isProd ? '' : 'pruebacombustible');
+  const wsdlUrl = resolveWsdlUrl('timbrado');
+  const timeoutMs = parseInt(process.env.FACTE_TIMEOUT_MS, 10) || 15000;
+
+  if (!username || !password || !wsdlUrl) {
+    return {
+      exito: false,
+      codigo: 'CONFIG_ERROR',
+      mensaje: 'Faltan credenciales o URL WSDL de FACTE (FACTE_USER, FACTE_PASSWORD, FACTE_WSDL_URL).'
+    };
+  }
 
   // 1. Construir la cadena infocfdi en el formato que espera FACTE
   const datosParaInfoCfdi = {
     serie: payloadFacte.Serie || 'FAC',
     folio: payloadFacte.Folio || Date.now().toString().slice(-6),
-    fecha: new Date().toISOString().split('T')[0], // YYYY-MM-DD
+    fecha: getFechaMexico(), // YYYY-MM-DD (America/Mexico_City)
     formaPago: payloadFacte.FormaPago || '01',
     condiciones: '',
     subTotal: parseFloat(payloadFacte.SubTotal) || 0,
@@ -73,12 +132,12 @@ exports.timbrarComprobante = async (payloadFacte) => {
   // 2. Intentar la llamada SOAP al Web Service oficial de FACTE
   try {
     const soapResult = await new Promise((resolve, reject) => {
-      soap.createClient(wsdlUrl, { timeout: 4000 }, (err, client) => {
+      soap.createClient(wsdlUrl, { timeout: timeoutMs }, (err, client) => {
         if (err) return reject(err);
         
-        // FACTE WSDL define el parámetro de usuario como 'usuario'
+        const userField = resolveUserField(client);
         const params = {
-          usuario: username,
+          [userField]: username,
           password: password,
           infocfdi: infocfdiString
         };
@@ -117,11 +176,28 @@ exports.timbrarComprobante = async (payloadFacte) => {
         pdfBase64: pdf64,
         folio_generado: folioGenerado
       };
-    } else {
-      console.warn(`[FACTE SOAP Respondió Código ${codEstatus}]: Usando timbrado simulado.`);
     }
+
+    const msgError = getValue(resObj?.mensaje) || getValue(resObj?.error) || `FACTE respondió código: ${codEstatus || 'desconocido'}`;
+    if (!allowMock) {
+      console.error(`[FACTE SOAP ERROR ${codEstatus}]: ${msgError}`);
+      return {
+        exito: false,
+        codigo: codEstatus || 'PAC_ERROR',
+        mensaje: msgError
+      };
+    }
+    console.warn(`[FACTE SOAP Respondió Código ${codEstatus}]: Usando timbrado simulado (FACTE_ALLOW_MOCK=true).`);
   } catch (error) {
-    console.warn('[FACTE WebService Notice]: Conexión con FACTE SOAP falló o agotó tiempo:', error.message);
+    if (!allowMock) {
+      console.error('[FACTE WebService Error]:', error.message);
+      return {
+        exito: false,
+        codigo: 'SOAP_CONNECTION_ERROR',
+        mensaje: `Error de conexión con FACTE: ${error.message}`
+      };
+    }
+    console.warn('[FACTE WebService Notice]: Conexión con FACTE SOAP falló o agotó tiempo, usando simulado (FACTE_ALLOW_MOCK=true):', error.message);
   }
 
   // 3. Fallback Timbrado Simulado (CFDI 4.0) para ambiente local / demostración

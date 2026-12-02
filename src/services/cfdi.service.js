@@ -36,8 +36,8 @@ const construirInfoCfdi = (datos) => {
         cabecera.push(`ano=${new Date().getFullYear()}`);
     }
 
-    // Filtro de seguridad: FACTE prohíbe estrictamente " ° ' en nombres y descripciones[cite: 4]
-    const nombreSano = (datos.cliente.nombre || '').replace(/["'°]/g, '');
+    // Filtro de seguridad: FACTE prohíbe estrictamente " ° ' ´ ‘ ’ en nombres y descripciones
+    const nombreSano = (datos.cliente.nombre || '').replace(/["'°´‘’]/g, '');
 
     // 2. Datos del Receptor
     const receptor = [
@@ -60,7 +60,7 @@ const construirInfoCfdi = (datos) => {
 
     // 3. Construir los conceptos separados por |
     const conceptosString = datos.conceptos.map((c, index) => {
-        const descSana = (c.descripcion || '').replace(/["'°]/g, '');
+        const descSana = (c.descripcion || '').replace(/["'°´‘’]/g, '');
 
         const partesConcepto = [
             c.objImp || '02', // Objeto de Impuesto (Nuevo)[cite: 4]

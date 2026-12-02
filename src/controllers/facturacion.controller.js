@@ -267,40 +267,49 @@ const timbrarFactura = async (req, res) => {
       });
     }
 
-    const { uuid, xml: xml_sat } = respuestaPAC;
+    const { uuid, xml: xml_sat, pdfBase64, folio_generado } = respuestaPAC;
     const num_factura = `FAC-${Date.now().toString().slice(-6)}`; 
+    const folioInterno = folio_generado || num_factura;
 
-    // 6. Generación de PDF
-    const datosParaPDF = {
-        uuid,
-        num_factura,
-        serie,
-        fecha: new Date().toLocaleDateString('es-MX'),
-        cliente: { 
-          nombre: ordenCliente.nombre_completo, 
-          rfc: ordenCliente.rfc, 
-          uso_cfdi, 
-          regimen: regimen_fiscal,
-          cp: ordenCliente.cp,
-          domicilio: ordenCliente.domicilio 
-        },
-        conceptos: conceptosFinales.map(c => ({
-            cantidad: c.Cantidad, 
-            descripcion: c.Descripcion,
-            precio_unitario: c.ValorUnitario.toFixed(2), 
-            importe: c.Importe.toFixed(2)
-        })),
-        totales: { 
-          subtotal: subtotal.toFixed(2), 
-          descuento: descuentoTotal.toFixed(2),
-          iva: iva_trasladado.toFixed(2), 
-          total: total.toFixed(2) 
-        }
-    };
+    // 6. Generación / guardado de PDF (priorizar el PDF oficial de FACTE si viene en base64)
     const nombrePdf = `${num_factura}.pdf`;
     let pdf_url = `/facturas/${nombrePdf}`;
     try {
-      pdf_url = await pdfService.generarFacturaPDF(datosParaPDF, nombrePdf);
+      if (pdfBase64) {
+        const facturasDir = path.join(__dirname, '../../public/facturas');
+        if (!fs.existsSync(facturasDir)) {
+          fs.mkdirSync(facturasDir, { recursive: true });
+        }
+        fs.writeFileSync(path.join(facturasDir, nombrePdf), Buffer.from(pdfBase64, 'base64'));
+      } else {
+        const datosParaPDF = {
+          uuid,
+          num_factura,
+          serie,
+          fecha: new Date().toLocaleDateString('es-MX'),
+          cliente: { 
+            nombre: ordenCliente.nombre_completo, 
+            rfc: ordenCliente.rfc, 
+            uso_cfdi, 
+            regimen: regimen_fiscal,
+            cp: ordenCliente.cp,
+            domicilio: ordenCliente.domicilio 
+          },
+          conceptos: conceptosFinales.map(c => ({
+              cantidad: c.Cantidad, 
+              descripcion: c.Descripcion,
+              precio_unitario: c.ValorUnitario.toFixed(2), 
+              importe: c.Importe.toFixed(2)
+          })),
+          totales: { 
+            subtotal: subtotal.toFixed(2), 
+            descuento: descuentoTotal.toFixed(2),
+            iva: iva_trasladado.toFixed(2), 
+            total: total.toFixed(2) 
+          }
+        };
+        pdf_url = await pdfService.generarFacturaPDF(datosParaPDF, nombrePdf);
+      }
     } catch (pdfErr) {
       console.warn("Aviso al generar PDF:", pdfErr.message);
     }
@@ -324,7 +333,7 @@ const timbrarFactura = async (req, res) => {
        (num_factura, folio_interno, folio_orden, fecha, iva, subtotal, descuento, iva_trasladado, total, serie, metodo_pago, forma_pago, estatus, id_sucursal, id_cliente, id_operador) 
        VALUES (?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        num_factura, num_factura, folioOrdenFK, iva_trasladado.toFixed(2), subtotal.toFixed(2), descuentoTotal.toFixed(2), iva_trasladado.toFixed(2), total.toFixed(2), 
+        num_factura, folioInterno, folioOrdenFK, iva_trasladado.toFixed(2), subtotal.toFixed(2), descuentoTotal.toFixed(2), iva_trasladado.toFixed(2), total.toFixed(2), 
         serie, metodo_pago, forma_pago, 'VIGENTE', id_sucursal || 'HL01', idClienteFinal, id_operador || 1
       ]
     );
@@ -339,7 +348,12 @@ const timbrarFactura = async (req, res) => {
     await connection.commit();
 
     // Enviar el correo al cliente de forma asíncrona (sin bloquear la respuesta HTTP)
-    if (ordenCliente.email && process.env.EMAIL_USER && process.env.EMAIL_PASS) {
+    const tieneCorreoFacturacion = !!(
+      (process.env.MAIL_FACTURACION_USER && process.env.MAIL_FACTURACION_PASS) ||
+      (process.env.MAIL_FINANZAS_USER && process.env.MAIL_FINANZAS_PASS) ||
+      (process.env.EMAIL_USER && process.env.EMAIL_PASS)
+    );
+    if (ordenCliente.email && tieneCorreoFacturacion) {
       correoService.enviarFactura(ordenCliente.email, ordenCliente.nombre_completo, uuid, pdf_url).catch(err => {
         console.warn('[Correo Service Notice] No se pudo enviar el correo:', err.message);
       });
