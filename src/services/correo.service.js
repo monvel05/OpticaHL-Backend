@@ -1,5 +1,31 @@
 // src/services/correo.service.js
 const nodemailer = require('nodemailer');
+const path = require('path');
+const fs = require('fs');
+
+const LOGO_PATH = path.join(__dirname, '../assets/logo-hospital-de-lentes.png');
+const LOGO_CID = 'logoHospitalLentes';
+
+const getLogoAttachments = () => {
+  if (fs.existsSync(LOGO_PATH)) {
+    return [{
+      filename: 'logo-hospital-de-lentes.png',
+      path: LOGO_PATH,
+      cid: LOGO_CID
+    }];
+  }
+  return [];
+};
+
+const renderLogoHeader = (subtitulo = '') => {
+  const hasLogo = fs.existsSync(LOGO_PATH);
+  return `
+    <div style="text-align: center; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 2px solid #e2e8f0;">
+      ${hasLogo ? `<img src="cid:${LOGO_CID}" alt="Hospital de Lentes" style="max-width: 170px; height: auto; display: inline-block; margin-bottom: 6px;" />` : `<h2 style="margin: 0; color: #1e3a8a;">Hospital de Lentes</h2>`}
+      ${subtitulo ? `<p style="margin: 4px 0 0 0; font-size: 13px; color: #64748b; font-weight: 600;">${subtitulo}</p>` : ''}
+    </div>
+  `;
+};
 
 /**
  * Crea una instancia de transporter de nodemailer para Gmail/Google Workspace.
@@ -111,22 +137,24 @@ exports.enviarFactura = async (emailDestino, nombreCliente, folioFiscal, linkPdf
   if (!transporter) return false;
 
   const mailOptions = {
-    from: `"Óptica HL - Facturación" <${user}>`,
+    from: `"Hospital de Lentes - Facturación" <${user}>`,
     to: emailDestino,
-    subject: `Tu Factura Electrónica - Óptica HL (Folio: ${folioFiscal})`,
+    subject: `Tu Factura Electrónica - Hospital de Lentes (Folio: ${folioFiscal})`,
+    attachments: getLogoAttachments(),
     html: `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; border: 1px solid #e2e8f0; border-radius: 8px; padding: 20px;">
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; border: 1px solid #e2e8f0; border-radius: 10px; padding: 24px; background-color: #ffffff;">
+        ${renderLogoHeader('Facturación Electrónica CFDI 4.0')}
         <h2 style="color: #1e3a8a; margin-top: 0;">¡Hola ${nombreCliente}!</h2>
-        <p>Adjuntamos el comprobante fiscal digital correspondiente a tu compra en <b>Óptica HL</b>.</p>
-        <div style="background-color: #f8fafc; padding: 12px; border-left: 4px solid #3b82f6; margin: 15px 0;">
+        <p>Adjuntamos el comprobante fiscal digital correspondiente a tu compra en <b>Hospital de Lentes</b>.</p>
+        <div style="background-color: #f8fafc; padding: 12px; border-left: 4px solid #b91c1c; margin: 15px 0;">
           <p style="margin: 0;"><b>Folio Fiscal (UUID):</b> ${folioFiscal}</p>
         </div>
         <p>Puedes ver y descargar tu factura en formato PDF haciendo clic en el siguiente enlace:</p>
         <p style="text-align: center; margin: 25px 0;">
-          <a href="${linkPdf}" target="_blank" style="background-color: #2563eb; color: white; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Descargar Factura PDF</a>
+          <a href="${linkPdf}" target="_blank" style="background-color: #1e3a8a; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Descargar Factura PDF</a>
         </p>
         <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-        <p style="font-size: 12px; color: #64748b; text-align: center;">Gracias por tu preferencia.<br/>Óptica HL - Sistema de Facturación</p>
+        <p style="font-size: 12px; color: #64748b; text-align: center;">Gracias por tu preferencia.<br/>Hospital de Lentes - Sistema de Facturación</p>
       </div>
     `
   };
@@ -184,13 +212,15 @@ exports.enviarTicketVenta = async ({ emailDestino, folioOrden, nombreCliente, or
   const fechaEmision = new Date().toLocaleDateString();
 
   const mailOptions = {
-    from: `"Óptica HL - Ventas" <${user}>`,
+    from: `"Hospital de Lentes - Ventas" <${user}>`,
     to: emailDestino,
-    subject: `Recibo de Pago - Óptica HL (Orden: ${folioOrden})`,
+    subject: `Recibo de Pago - Hospital de Lentes (Orden: ${folioOrden})`,
+    attachments: getLogoAttachments(),
     html: `
       <div style="background-color: #f4f4f4; padding: 20px; font-family: 'Courier New', Courier, monospace;">
-        <div style="max-width: 360px; margin: auto; background: #ffffff; padding: 20px; border: 1px solid #ddd; border-radius: 4px; text-align: center; color: #000;">
-          <h2 style="margin: 0; font-size: 20px; font-weight: bold;">ÓPTICA HL</h2>
+        <div style="max-width: 360px; margin: auto; background: #ffffff; padding: 20px; border: 1px solid #ddd; border-radius: 6px; text-align: center; color: #000;">
+          ${fs.existsSync(LOGO_PATH) ? `<img src="cid:${LOGO_CID}" alt="Hospital de Lentes" style="max-width: 140px; height: auto; display: inline-block; margin-bottom: 8px;" />` : ''}
+          <h2 style="margin: 0; font-size: 19px; font-weight: bold;">HOSPITAL DE LENTES</h2>
           <p style="margin: 5px 0 10px 0; font-size: 13px;">Ticket de Venta y Comprobante de Pago</p>
           <div style="border-top: 1px dashed #000; margin: 10px 0;"></div>
 
@@ -224,7 +254,7 @@ exports.enviarTicketVenta = async ({ emailDestino, folioOrden, nombreCliente, or
           </div>
 
           <div style="border-top: 1px dashed #000; margin: 10px 0;"></div>
-          <p style="margin: 10px 0 0 0; font-size: 12px; font-weight: bold;">¡Gracias por su compra en Óptica HL!</p>
+          <p style="margin: 10px 0 0 0; font-size: 12px; font-weight: bold;">¡Gracias por su compra en Hospital de Lentes!</p>
         </div>
       </div>
     `
@@ -280,19 +310,23 @@ exports.enviarReporteUsuario = async ({ tipo, descripcion, operador = {}, sucurs
   const operadorLogin = operador.usuario_login || 'N/A';
 
   const asunto = esFalla 
-    ? `[Reporte de Falla] Óptica HL - ${operadorNombre} (${operadorRol})`
-    : `[Petición de Función] Óptica HL - ${operadorNombre} (${operadorRol})`;
+    ? `[Reporte de Falla] Hospital de Lentes - ${operadorNombre} (${operadorRol})`
+    : `[Petición de Función] Hospital de Lentes - ${operadorNombre} (${operadorRol})`;
 
   const fechaHora = new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City' });
 
   const mailOptions = {
-    from: `"Óptica HL (${canalLabel})" <${creds.user}>`,
+    from: `"Hospital de Lentes (${canalLabel})" <${creds.user}>`,
     to: destino,
     subject: asunto,
+    attachments: getLogoAttachments(),
     html: `
-      <div style="font-family: Arial, sans-serif; max-width: 650px; margin: 0 auto; color: #1e293b; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
-        <div style="background-color: ${colorTema}; color: white; padding: 18px 24px;">
-          <h2 style="margin: 0; font-size: 20px;">Óptica HL - Mesa de Soporte Técnico</h2>
+      <div style="font-family: Arial, sans-serif; max-width: 650px; margin: 0 auto; color: #1e293b; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); background-color: #ffffff;">
+        <div style="background-color: #ffffff; padding: 16px 24px 8px 24px; text-align: center;">
+          ${fs.existsSync(LOGO_PATH) ? `<img src="cid:${LOGO_CID}" alt="Hospital de Lentes" style="max-width: 150px; height: auto; display: inline-block;" />` : ''}
+        </div>
+        <div style="background-color: ${colorTema}; color: white; padding: 16px 24px;">
+          <h2 style="margin: 0; font-size: 20px;">Hospital de Lentes - Mesa de Soporte Técnico</h2>
           <p style="margin: 4px 0 0 0; opacity: 0.9; font-size: 13px;">Notificación enviada directamente desde el sistema</p>
         </div>
 
@@ -350,7 +384,7 @@ exports.enviarReporteUsuario = async ({ tipo, descripcion, operador = {}, sucurs
         </div>
 
         <div style="background-color: #f1f5f9; padding: 12px 24px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; text-align: center;">
-          Correo automático generado desde el sistema Óptica HL hacia ${destino}
+          Correo automático generado desde el sistema Hospital de Lentes hacia ${destino}
         </div>
       </div>
     `
@@ -395,11 +429,15 @@ exports.notificarFallaSistema = async ({ error, metodo, ruta, operador, body }) 
   }
 
   const mailOptions = {
-    from: `"Óptica HL - Alertas del Sistema" <${creds.user}>`,
+    from: `"Hospital de Lentes - Alertas del Sistema" <${creds.user}>`,
     to: destino,
     subject: `[ALERTA AUTOMÁTICA] Falla detectada en Servidor Backend - ${ruta || 'General'}`,
+    attachments: getLogoAttachments(),
     html: `
-      <div style="font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; color: #1e293b; border: 1px solid #fee2e2; border-radius: 8px; overflow: hidden;">
+      <div style="font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; color: #1e293b; border: 1px solid #fee2e2; border-radius: 8px; overflow: hidden; background-color: #ffffff;">
+        <div style="background-color: #ffffff; padding: 14px 20px 6px 20px; text-align: center;">
+          ${fs.existsSync(LOGO_PATH) ? `<img src="cid:${LOGO_CID}" alt="Hospital de Lentes" style="max-width: 140px; height: auto; display: inline-block;" />` : ''}
+        </div>
         <div style="background-color: #b91c1c; color: white; padding: 16px 20px;">
           <h2 style="margin: 0; font-size: 18px;">⚠️ Falla detectada en el Servidor (Error 500)</h2>
           <p style="margin: 4px 0 0 0; font-size: 12px;">Se ha registrado una excepción en el backend</p>
@@ -436,7 +474,7 @@ exports.notificarFallaSistema = async ({ error, metodo, ruta, operador, body }) 
         </div>
 
         <div style="background-color: #f8fafc; padding: 10px 20px; font-size: 11px; color: #94a3b8; text-align: center; border-top: 1px solid #e2e8f0;">
-          Servidor Óptica HL Backend • Enviado a ${destino}
+          Servidor Hospital de Lentes Backend • Enviado a ${destino}
         </div>
       </div>
     `
