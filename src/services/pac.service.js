@@ -104,7 +104,7 @@ exports.timbrarComprobante = async (payloadFacte) => {
     total: parseFloat(payloadFacte.Total) || 0,
     tipoComprobante: payloadFacte.TipoDeComprobante || 'I',
     metodoPago: payloadFacte.MetodoPago || 'PUE',
-    usoCfdi: payloadFacte.UsoCFDI || 'G01',
+    usoCfdi: payloadFacte.UsoCFDI || 'S01',
     exportacion: '01',
     cliente: {
       rfc: payloadFacte.RfcReceptor || 'XAXX010101000',
@@ -115,7 +115,7 @@ exports.timbrarComprobante = async (payloadFacte) => {
     },
     conceptos: (payloadFacte.Conceptos || []).map(c => ({
       objImp: c.ObjImp || '02',
-      claveProdServ: c.ClaveProdServ || '82121500',
+      claveProdServ: c.ClaveProdServ || '42142901',
       noIdentificacion: c.NoIdentificacion || 'ART-01',
       cantidad: c.Cantidad || 1,
       claveUnidad: c.ClaveUnidad || 'H87',
