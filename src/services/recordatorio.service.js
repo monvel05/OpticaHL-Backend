@@ -1,6 +1,10 @@
 const cron = require('node-cron');
 const pool = require('../config/db');
 const nodemailer = require('nodemailer');
+const path = require('path');
+const fs = require('fs');
+
+const LOGO_PATH = path.join(__dirname, '../assets/logo-hospital-de-lentes.png');
 
 const getRecordatorioTransporter = () => {
   const user = process.env.MAIL_VENTAS_USER || process.env.EMAIL_USER;
@@ -38,13 +42,24 @@ cron.schedule('0 9 * * *', async () => {
         }
 
         for (let paciente of pacientes) {
+            const hasLogo = fs.existsSync(LOGO_PATH);
             const mailOptions = {
-                from: `"Óptica HL" <${mailConfig.user}>`,
+                from: `"Hospital de Lentes" <${mailConfig.user}>`,
                 to: paciente.email,
-                subject: 'Óptica HL - Es momento de tu revisión anual 👓',
-                html: `<h3>Hola ${paciente.nombre_completo},</h3>
-                       <p>Ha pasado un año desde tu última visita a Óptica HL.</p>
-                       <p>La salud visual es importante. ¡Te invitamos a agendar tu examen de la vista gratuito hoy mismo!</p>`
+                subject: 'Hospital de Lentes - Es momento de tu revisión anual 👓',
+                attachments: hasLogo ? [{ filename: 'logo-hospital-de-lentes.png', path: LOGO_PATH, cid: 'logoHospitalLentes' }] : [],
+                html: `
+                  <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; border: 1px solid #e2e8f0; border-radius: 10px; padding: 24px; background-color: #ffffff;">
+                    <div style="text-align: center; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 2px solid #e2e8f0;">
+                      ${hasLogo ? '<img src="cid:logoHospitalLentes" alt="Hospital de Lentes" style="max-width: 170px; height: auto; display: inline-block;" />' : '<h2 style="margin: 0; color: #1e3a8a;">Hospital de Lentes</h2>'}
+                    </div>
+                    <h3 style="color: #1e3a8a; margin-top: 0;">Hola ${paciente.nombre_completo},</h3>
+                    <p>Ha pasado un año desde tu última visita a <b>Hospital de Lentes</b>.</p>
+                    <p>La salud visual es importante. ¡Te invitamos a agendar tu examen de la vista gratuito hoy mismo!</p>
+                    <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
+                    <p style="font-size: 12px; color: #64748b; text-align: center;">Hospital de Lentes • Cuidando tu salud visual</p>
+                  </div>
+                `
             };
 
             await mailConfig.transporter.sendMail(mailOptions);
