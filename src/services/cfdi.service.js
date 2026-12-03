@@ -36,22 +36,28 @@ const construirInfoCfdi = (datos) => {
         cabecera.push(`ano=${new Date().getFullYear()}`);
     }
 
-    // Filtro de seguridad: FACTE prohíbe estrictamente " ° ' ´ ‘ ’ en nombres y descripciones
-    const nombreSano = (datos.cliente.nombre || '').replace(/["'°´‘’]/g, '');
+    // Filtro de seguridad: FACTE prohíbe " ° ' ´ ‘ ’ y los delimitadores $, |, = rompen infocfdi
+    const limpiarTextoFacte = (texto) =>
+        String(texto || '')
+            .replace(/["'°´‘’$|=\r\n]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+    const nombreSano = limpiarTextoFacte(datos.cliente.nombre).toUpperCase();
 
     // 2. Datos del Receptor
     const receptor = [
-        `rfc_receptor=${datos.cliente.rfc}`,
+        `rfc_receptor=${limpiarTextoFacte(datos.cliente.rfc).toUpperCase()}`,
         `nombre_receptor=${nombreSano}`, 
-        `calle_receptor=${datos.cliente.calle || ''}`,
-        `no_calle_receptor=${datos.cliente.noExterior || ''}`,
-        `no_calle_int_receptor=${datos.cliente.noInterior || ''}`,
-        `colonia_receptor=${datos.cliente.colonia || ''}`,
-        `ciudad_receptor=${datos.cliente.ciudad || ''}`,
-        `estado_receptor=${datos.cliente.estado || ''}`,
+        `calle_receptor=${limpiarTextoFacte(datos.cliente.calle)}`,
+        `no_calle_receptor=${limpiarTextoFacte(datos.cliente.noExterior)}`,
+        `no_calle_int_receptor=${limpiarTextoFacte(datos.cliente.noInterior)}`,
+        `colonia_receptor=${limpiarTextoFacte(datos.cliente.colonia)}`,
+        `ciudad_receptor=${limpiarTextoFacte(datos.cliente.ciudad)}`,
+        `estado_receptor=${limpiarTextoFacte(datos.cliente.estado)}`,
         `pais_receptor=Mexico`,
-        `cp_receptor=${datos.cliente.cp}`, // Requerido en v4.0[cite: 4]
-        `RegimenFiscal_receptor=${datos.cliente.regimenFiscal}`, // Nuevo CFDI 4.0[cite: 4]
+        `cp_receptor=${limpiarTextoFacte(datos.cliente.cp)}`, // Requerido en v4.0[cite: 4]
+        `RegimenFiscal_receptor=${limpiarTextoFacte(datos.cliente.regimenFiscal)}`, // Nuevo CFDI 4.0[cite: 4]
         `nota_totales1=`,
         `nota_totales2=`,
         `nota_general=Factura generada por Sistema OpticaHL`,
@@ -60,12 +66,13 @@ const construirInfoCfdi = (datos) => {
 
     // 3. Construir los conceptos separados por |
     const conceptosString = datos.conceptos.map((c, index) => {
-        const descSana = (c.descripcion || '').replace(/["'°´‘’]/g, '');
+        const descSana = limpiarTextoFacte(c.descripcion);
+        const noIdentSano = limpiarTextoFacte(c.noIdentificacion);
 
         const partesConcepto = [
             c.objImp || '02', // Objeto de Impuesto (Nuevo)[cite: 4]
             c.claveProdServ,
-            c.noIdentificacion,
+            noIdentSano,
             parseFloat(c.cantidad).toFixed(4),
             c.claveUnidad,
             descSana,
