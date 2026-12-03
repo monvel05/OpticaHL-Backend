@@ -247,6 +247,7 @@ const timbrarFactura = async (req, res) => {
       NombreReceptor: ordenCliente.nombre_completo,
       CPReceptor: ordenCliente.cp,
       RegimenFiscalReceptor: regimen_fiscal,
+      email: ordenCliente.email || '',
       UsoCFDI: uso_cfdi,
       MetodoPago: metodo_pago,
       FormaPago: forma_pago,
