@@ -95,7 +95,7 @@ const obtenerDetallesOrdenes = async (req, res) => {
         cantidad: d.cantidad || 1,
         valorUnitario: parseFloat(subtotalConcepto.toFixed(4)),
         precioPublico: precioUnitario,
-        claveProdServ: '82121500', // Clave SAT general anteojos / servicios ópticos
+        claveProdServ: '42142901', // Anteojos / Armazón (SAT)
         claveUnidad: d.unidad || 'H87', // H87 = Pieza
         descuento: 0,
         objImp: '02'
@@ -111,7 +111,9 @@ const obtenerDetallesOrdenes = async (req, res) => {
       email: primerCliente.email || '',
       cp: primerCliente.cp || '20000',
       domicilio: primerCliente.domicilio || '',
-      regimen_fiscal: primerCliente.rfc === 'XAXX010101000' ? '616' : '601'
+      regimen_fiscal: (!primerCliente.rfc || primerCliente.rfc === 'XAXX010101000')
+        ? '616'
+        : (String(primerCliente.rfc).trim().length === 12 ? '601' : '612')
     };
 
     res.status(200).json({
@@ -193,7 +195,7 @@ const timbrarFactura = async (req, res) => {
         const imp = (cant * valUnit) - desc;
         return {
           NoIdentificacion: c.noIdentificacion || c.id_articulo || `ART-${index + 1}`,
-          ClaveProdServ: c.claveProdServ || '82121500',
+          ClaveProdServ: c.claveProdServ || '42142901',
           ClaveUnidad: c.claveUnidad || 'H87',
           Cantidad: cant,
           Descripcion: c.descripcion || `Concepto ${index + 1}`,
@@ -217,7 +219,7 @@ const timbrarFactura = async (req, res) => {
         const imp = cant * valUnitSinIva;
         return {
           NoIdentificacion: d.codigo || `ART-${d.id_articulo}`,
-          ClaveProdServ: '82121500',
+          ClaveProdServ: '42142901',
           ClaveUnidad: d.unidad || 'H87',
           Cantidad: cant,
           Descripcion: d.nombre,
