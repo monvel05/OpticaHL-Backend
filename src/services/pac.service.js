@@ -132,9 +132,10 @@ exports.timbrarComprobante = async (payloadFacte) => {
   // 2. Intentar la llamada SOAP al Web Service oficial de FACTE
   try {
     const soapResult = await new Promise((resolve, reject) => {
-      soap.createClient(wsdlUrl, { timeout: timeoutMs }, (err, client) => {
+      soap.createClient(wsdlUrl, { wsdl_options: { timeout: timeoutMs } }, (err, client) => {
         if (err) return reject(err);
-        
+
+        client.addHttpHeader('User-Agent', 'OpticaHL-Backend/1.0');
         const userField = resolveUserField(client);
         const params = {
           [userField]: username,
@@ -142,28 +143,32 @@ exports.timbrarComprobante = async (payloadFacte) => {
           infocfdi: infocfdiString
         };
 
+        const callOptions = { timeout: timeoutMs };
         if (client.conector && typeof client.conector === 'function') {
           client.conector(params, (callErr, result) => {
             if (callErr) return reject(callErr);
             resolve(result);
-          });
+          }, callOptions);
         } else {
           client.call('conector', params, (callErr, result) => {
             if (callErr) return reject(callErr);
             resolve(result);
-          });
+          }, callOptions);
         }
       });
     });
 
-    const resObj = (soapResult && soapResult.return) ? soapResult.return : soapResult;
+    const resObj = soapResult?.return || soapResult?.Timbre || soapResult;
     const codEstatus = getValue(resObj?.codestatus);
     const xml64 = getValue(resObj?.xml64);
     const pdf64 = getValue(resObj?.pdf64);
     const folioGenerado = getValue(resObj?.folio_generado);
 
-    if (codEstatus === '200' || xml64) {
-      const xmlDecodificado = xml64 ? Buffer.from(xml64, 'base64').toString('utf-8') : (resObj?.xml || '');
+    const hasValidXml = Boolean(xml64 && xml64 !== 'Error');
+    const isSuccessCode = codEstatus === '200' || String(codEstatus).startsWith('200');
+
+    if (isSuccessCode || (hasValidXml && !String(codEstatus).toLowerCase().includes('codigo'))) {
+      const xmlDecodificado = hasValidXml ? Buffer.from(xml64, 'base64').toString('utf-8') : (resObj?.xml || '');
       const matchUuid = xmlDecodificado ? xmlDecodificado.match(/UUID="([^"]+)"/i) : null;
       const uuid = matchUuid ? matchUuid[1] : (folioGenerado || crypto.randomUUID().toUpperCase());
 
@@ -178,7 +183,7 @@ exports.timbrarComprobante = async (payloadFacte) => {
       };
     }
 
-    const msgError = getValue(resObj?.mensaje) || getValue(resObj?.error) || `FACTE respondió código: ${codEstatus || 'desconocido'}`;
+    const msgError = codEstatus || getValue(resObj?.mensaje) || getValue(resObj?.error) || 'FACTE respondió con un error desconocido.';
     if (!allowMock) {
       console.error(`[FACTE SOAP ERROR ${codEstatus}]: ${msgError}`);
       return {
@@ -189,15 +194,22 @@ exports.timbrarComprobante = async (payloadFacte) => {
     }
     console.warn(`[FACTE SOAP Respondió Código ${codEstatus}]: Usando timbrado simulado (FACTE_ALLOW_MOCK=true).`);
   } catch (error) {
+    const httpStatus = error?.response?.status;
+    const bodySnippet = error?.body ? String(error.body).replace(/\s+/g, ' ').slice(0, 200) : '';
+    const detailParts = [error.message];
+    if (httpStatus) detailParts.push(`HTTP ${httpStatus}`);
+    if (bodySnippet) detailParts.push(bodySnippet);
+    const fullDetail = detailParts.join(' | ');
+
     if (!allowMock) {
-      console.error('[FACTE WebService Error]:', error.message);
+      console.error('[FACTE WebService Error]:', fullDetail);
       return {
         exito: false,
         codigo: 'SOAP_CONNECTION_ERROR',
-        mensaje: `Error de conexión con FACTE: ${error.message}`
+        mensaje: `Error de conexión con FACTE: ${fullDetail}`
       };
     }
-    console.warn('[FACTE WebService Notice]: Conexión con FACTE SOAP falló o agotó tiempo, usando simulado (FACTE_ALLOW_MOCK=true):', error.message);
+    console.warn('[FACTE WebService Notice]: Conexión con FACTE SOAP falló o agotó tiempo, usando simulado (FACTE_ALLOW_MOCK=true):', fullDetail);
   }
 
   // 3. Fallback Timbrado Simulado (CFDI 4.0) para ambiente local / demostración
