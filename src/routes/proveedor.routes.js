@@ -10,7 +10,7 @@ router.use(verifyToken);
 // ==================== PROVEEDORES (RUTAS ESTÁTICAS) ====================
 
 // GET /api/proveedores - Obtener o buscar proveedores activos
-router.get('/', proveedorController.obtenerProveedores);
+router.get('/', checkRole(['ADMINISTRADOR', 'INVENTARIO', 'MOSTRADOR']), proveedorController.obtenerProveedores);
 
 // POST /api/proveedores - Crear nuevo proveedor
 router.post('/', checkRole(['ADMINISTRADOR']), proveedorController.crearProveedor);

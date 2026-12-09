@@ -84,9 +84,18 @@ const actualizarStock = async (req, res) => {
 // TRASLADAR STOCK (De una sucursal a otra)
 // ==========================================
 const trasladarStock = async (req, res) => {
-  const { id_articulo } = req.params;
+  const id_articulo = req.params.id_articulo || req.body.id_articulo;
   const { id_sucursal_origen, id_sucursal_destino, cantidad, id_operador } =
     req.body;
+
+  if (!id_articulo) {
+    return res
+      .status(400)
+      .json({
+        success: false,
+        message: "El ID del artículo es obligatorio para realizar el traslado.",
+      });
+  }
 
   if (cantidad <= 0) {
     return res

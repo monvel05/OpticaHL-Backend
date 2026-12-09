@@ -136,7 +136,7 @@ const buscarClientes = async (req, res) => {
 // Guardar nueva receta (Manejo de Transacción)
 const guardarNuevaRX = async (req, res) => {
     const clienteId = req.params.id;
-    const id_operador = req.user?.id || req.usuario?.id || 1;
+    const id_operador = req.user?.id_operador || req.user?.id || req.usuario?.id || 1;
     
     const { 
         od_esfera, od_cilindro, od_eje, od_adicion, 

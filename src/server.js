@@ -95,8 +95,7 @@ const apiLimiter = rateLimit({
 app.use('/api', apiLimiter);
 
 app.use(express.json());
-app.use(auditLogger); 
-app.use('/facturas', express.static(path.join(__dirname, '../public/facturas'))); 
+app.use(auditLogger);
 
 // Ruta de prueba
 app.get('/api/health', (req, res) => {
@@ -142,7 +141,7 @@ app.use((err, req, res, next) => {
         error: err,
         metodo: req.method,
         ruta: req.originalUrl,
-        operador: req.usuario || null,
+        operador: req.user || null,
         body: req.body
     }).catch(emailErr => {
         console.warn('⚠️ No se pudo enviar correo de alerta de falla:', emailErr.message);

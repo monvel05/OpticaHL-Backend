@@ -10,24 +10,17 @@ const { checkRole } = require('../middlewares/rol.middleware');
 
 /**
  * =====================================================================
- * 🖨️ RUTAS PÚBLICAS / IMPRESIÓN (SIN BLOQUEO DE TOKEN)
- * =====================================================================
- */
-// Generar PDF de la Nota de Venta / Orden de Trabajo (Permite abrir en pestaña nueva)
-router.get('/pdf/:folio', (req, res, next) => {
-  // Si mandas el token por URL (?token=...), lo asignamos al header por si el controlador lo requiere
-  if (req.query && req.query.token) {
-    req.headers['authorization'] = `Bearer ${req.query.token}`;
-  }
-  next();
-}, ordenController.generarPDFNotaVenta || ((req, res) => res.status(501).send('Método no implementado en controlador')));
-
-/**
- * =====================================================================
  * 🛡️ MIDDLEWARES DE SEGURIDAD PARA RUTAS INTERNAS
  * =====================================================================
  */
 router.use(verifyToken);
+
+// Generar PDF de la Nota de Venta / Orden de Trabajo
+router.get(
+  '/pdf/:folio',
+  checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJA', 'CAJERO', 'CAJER@']),
+  ordenController.generarPDFNotaVenta || ((req, res) => res.status(501).send('Método no implementado en controlador'))
+);
 
 /**
  * =====================================================================
@@ -39,7 +32,7 @@ router.use(verifyToken);
 if (cajaController && typeof cajaController.obtenerOrdenParaCobro === 'function') {
   router.get(
     '/caja/orden/:folio',
-    checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJERO', 'CAJER@']),
+    checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJA', 'CAJERO', 'CAJER@']),
     cajaController.obtenerOrdenParaCobro
   );
 }
@@ -48,7 +41,7 @@ if (cajaController && typeof cajaController.obtenerOrdenParaCobro === 'function'
 if (ordenController && typeof ordenController.obtenerOrdenes === 'function') {
   router.get(
     '/',
-    checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJERO', 'CAJER@']),
+    checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJA', 'CAJERO', 'CAJER@']),
     ordenController.obtenerOrdenes
   );
 }
@@ -57,7 +50,7 @@ if (ordenController && typeof ordenController.obtenerOrdenes === 'function') {
 if (ordenController && typeof ordenController.obtenerOrden === 'function') {
   router.get(
     '/:id',
-    checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJERO', 'CAJER@']),
+    checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJA', 'CAJERO', 'CAJER@']),
     ordenController.obtenerOrden
   );
 }

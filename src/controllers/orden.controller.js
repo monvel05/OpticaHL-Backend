@@ -5,7 +5,7 @@ const PDFDocument = require('pdfkit');
 // Crear Orden de venta
 const crearOrden = async (req, res) => {
   const { id_cliente, id_sucursal, total } = req.body;
-  const id_operador = req.usuario?.id || req.user?.id || 1;
+  const id_operador = req.user?.id_operador || req.usuario?.id || req.user?.id || 1;
 
   let listaArticulos = null;
   for (let key in req.body) {
@@ -48,12 +48,18 @@ const crearOrden = async (req, res) => {
         [folio_orden, idArticulo, cantidad, precio]
       );
 
-      await connection.query(
+      const [resStock] = await connection.query(
         `UPDATE inventario_sucursal 
          SET stock_actual = stock_actual - ? 
          WHERE id_articulo = ? AND id_sucursal = ? AND stock_actual >= ?`,
         [cantidad, idArticulo, id_sucursal || 'HL01', cantidad]
       );
+
+      if (resStock.affectedRows === 0) {
+        const errStock = new Error(`Stock insuficiente para el artículo ${idArticulo} en la sucursal ${id_sucursal || 'HL01'}.`);
+        errStock.statusCode = 400;
+        throw errStock;
+      }
     }
 
     await connection.commit();
@@ -62,7 +68,8 @@ const crearOrden = async (req, res) => {
   } catch (error) {
     await connection.rollback();
     console.error('❌ Error en la base de datos al crear orden:', error);
-    res.status(500).json({ exito: false, mensaje: 'Error interno en la base de datos.' });
+    const status = error.statusCode || 500;
+    res.status(status).json({ exito: false, mensaje: status === 400 ? error.message : 'Error interno en la base de datos.' });
   } finally {
     connection.release();
   }
@@ -151,25 +158,48 @@ const modificarOrden = async (req, res) => {
 const registrarPago = async (req, res) => {
   const folio = req.params.id;
   const { monto, metodo_pago, id_sucursal } = req.body;
-  const usuarioId = req.usuario?.id || req.user?.id || 1;
+  const usuarioId = req.user?.id_operador || req.usuario?.id || req.user?.id || 1;
+  const montoNum = parseFloat(monto);
+
+  if (!Number.isFinite(montoNum) || montoNum <= 0) {
+    return res.status(400).json({ exito: false, mensaje: 'El monto del pago debe ser mayor a 0.' });
+  }
+
   const connection = await pool.getConnection();
 
   try {
     await connection.beginTransaction();
 
+    const [orden] = await connection.query(
+      `SELECT total, estatus FROM orden WHERE folio_orden = ? FOR UPDATE`,
+      [folio]
+    );
+
+    if (orden.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ exito: false, mensaje: 'La orden no existe.' });
+    }
+    if (orden[0].estatus === 'CANCELADA') {
+      await connection.rollback();
+      return res.status(400).json({ exito: false, mensaje: 'No se puede registrar un pago en una orden cancelada.' });
+    }
+    if (orden[0].estatus === 'PAGADO') {
+      await connection.rollback();
+      return res.status(400).json({ exito: false, mensaje: 'Esta orden ya se encuentra pagada en su totalidad.' });
+    }
+
     await connection.query(
       `INSERT INTO movimientos_caja (id_sucursal, id_operador, folio_orden, tipo_movimiento, metodo_pago, monto, fecha_hora, concepto) 
        VALUES (?, ?, ?, 'INGRESO', ?, ?, NOW(), 'Abono a Orden')`,
-      [id_sucursal || 'HL01', usuarioId, folio, metodo_pago, monto]
+      [id_sucursal || 'HL01', usuarioId, folio, metodo_pago, montoNum]
     );
 
     const [pagos] = await connection.query(
-      `SELECT SUM(monto) as totalPagado FROM movimientos_caja WHERE folio_orden = ? AND tipo_movimiento = 'INGRESO'`,
+      `SELECT COALESCE(SUM(monto), 0) as totalPagado FROM movimientos_caja WHERE folio_orden = ? AND tipo_movimiento = 'INGRESO'`,
       [folio]
     );
-    const [orden] = await connection.query(`SELECT total FROM orden WHERE folio_orden = ?`, [folio]);
 
-    if (pagos[0].totalPagado >= orden[0].total) {
+    if (Number(pagos[0].totalPagado) >= Number(orden[0].total)) {
       await connection.query(`UPDATE orden SET estatus = 'PAGADO' WHERE folio_orden = ?`, [folio]);
     } else {
       await connection.query(`UPDATE orden SET estatus = 'ANTICIPO' WHERE folio_orden = ?`, [folio]);
@@ -189,7 +219,7 @@ const registrarPago = async (req, res) => {
 // Cancelar Orden
 const cancelarOrden = async (req, res) => {
   const folio = req.params.id;
-  const usuarioId = req.usuario?.id || req.user?.id || 1;
+  const usuarioId = req.user?.id_operador || req.usuario?.id || req.user?.id || 1;
   const { id_sucursal } = req.body;
   const connection = await pool.getConnection();
 
