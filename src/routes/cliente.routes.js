@@ -29,7 +29,7 @@ router.get('/:id/ultima-rx', checkRole(['ADMINISTRADOR', 'Optometrista', 'OPTOME
 router.post('/:id/rx', checkRole(['ADMINISTRADOR', 'Optometrista', 'OPTOMETRISTA']), clienteController.guardarNuevaRX);
 
 // Alta rápida de clientes desde el mostrador
-router.post('/', clienteController.crearCliente);
+router.post('/', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJA', 'CAJER@', 'FACTURADOR@', 'Optometrista', 'OPTOMETRISTA']), clienteController.crearCliente);
 
 // ✏️ NUEVA: Actualizar datos personales del cliente (Soluciona el error 404 al presionar CAMBIAR)
 router.put('/:id', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJER@', 'FACTURADOR@', 'Optometrista', 'OPTOMETRISTA']), clienteController.actualizarCliente);

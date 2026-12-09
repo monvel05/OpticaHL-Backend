@@ -4,16 +4,19 @@ const verifyToken = (req, res, next) => {
     let token = null;
     const authHeader = req.header('Authorization');
 
-    // Extracto de Bearer Header o Query Params
+    // Extracto de Bearer Header (no aceptar token en query string para evitar fugas en logs)
     if (authHeader && authHeader.startsWith('Bearer ')) {
         token = authHeader.split(' ')[1];
-    } else if (req.query && req.query.token) {
-        token = req.query.token;
     }
 
     // Si no hay token, rechazamos la petición silenciosamente (sin ensuciar la consola)
     if (!token) {
         return res.status(401).json({ message: "Acceso Denegado. Token requerido." });
+    }
+
+    if (!process.env.JWT_SECRET) {
+        console.error('❌ JWT_SECRET no configurado.');
+        return res.status(500).json({ message: "Error de configuración de autenticación." });
     }
 
     try {

@@ -447,7 +447,7 @@ const cancelarFactura = async (req, res) => {
   const { motivo = '02', uuid_sustitucion } = req.body; 
 
   const id_operador = req.user?.id_operador || 1;
-  const id_sucursal = req.user?.sucursal || 'HL01';
+  const id_sucursal = req.user?.id_sucursal || req.user?.sucursal || 'HL01';
 
   let uuidFiscal = 'DESCONOCIDO'; 
   const connection = await pool.getConnection();
@@ -546,8 +546,16 @@ const descargarXML = async (req, res) => {
 const descargarPDF = async (req, res) => {
   const { num_factura } = req.params;
 
+  if (!/^[A-Za-z0-9_-]+$/.test(num_factura)) {
+    return res.status(400).json({ exito: false, mensaje: 'Número de factura inválido.' });
+  }
+
   try {
-    const pdfPath = path.join(__dirname, '../../public/facturas', `${num_factura}.pdf`);
+    const facturasDir = path.resolve(__dirname, '../../public/facturas');
+    const pdfPath = path.resolve(facturasDir, `${path.basename(num_factura)}.pdf`);
+    if (!pdfPath.startsWith(facturasDir + path.sep)) {
+      return res.status(400).json({ exito: false, mensaje: 'Ruta de factura inválida.' });
+    }
     
     if (fs.existsSync(pdfPath)) {
       res.setHeader('Content-Type', 'application/pdf');

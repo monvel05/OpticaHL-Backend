@@ -17,8 +17,8 @@ exports.enviarReporte = async (req, res) => {
       });
     }
 
-    // Datos del operador obtenidos del body o de req.usuario (si vino por JWT)
-    const operadorData = operador || req.usuario || {
+    // Datos del operador obtenidos del body o de req.user (si vino por JWT)
+    const operadorData = operador || req.user || {
       nombre_completo: 'Operador General',
       usuario_login: 'Anonimo',
       roles: ['MOSTRADOR']

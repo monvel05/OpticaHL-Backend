@@ -159,7 +159,7 @@ const procesarPago = async (req, res) => {
   } = req.body;
 
   const tipoMov = (tipo_movimiento || 'INGRESO').toUpperCase();
-  const id_operador = req.user?.id || req.usuario?.id || 1;
+  const id_operador = req.user?.id_operador || req.user?.id || req.usuario?.id || 1;
   const pagoIngresado = parseFloat(monto || 0);
 
   if (pagoIngresado <= 0) {
@@ -227,7 +227,7 @@ const procesarPago = async (req, res) => {
 
           if (idArt) {
             try {
-              // Descontamos directamente de inventario_sucursal usando stock_actual
+              // Descontamos directamente de inventario_sucursal usando stock_actual solo en la sucursal actual
               const [resultado] = await connection.query(
                 `UPDATE inventario_sucursal 
                  SET stock_actual = GREATEST(0, stock_actual - ?) 
@@ -235,14 +235,8 @@ const procesarPago = async (req, res) => {
                 [cant, idArt, sucursalActual]
               );
 
-              // Respaldo: Si no coincide la sucursal exacta, actualiza por id_articulo
               if (resultado.affectedRows === 0) {
-                await connection.query(
-                  `UPDATE inventario_sucursal 
-                   SET stock_actual = GREATEST(0, stock_actual - ?) 
-                   WHERE id_articulo = ?`,
-                  [cant, idArt]
-                );
+                console.warn(`⚠️ Sin registro de inventario en sucursal ${sucursalActual} para id_articulo ${idArt}`);
               }
             } catch (errStock) {
               console.error(`❌ Error descontando stock para id_articulo ${idArt}:`, errStock.message);

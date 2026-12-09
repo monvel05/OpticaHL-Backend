@@ -43,9 +43,9 @@ const login = async (req, res) => {
             return res.status(401).json({ message: "Contraseña incorrecta." });
         }
 
-        let rolesArray = operador.roles ? operador.roles.split(',').map(r => r.trim()).filter(Boolean) : [];
-        if (rolesArray.length === 0 && (operador.usuario_login.toLowerCase().includes('admin') || operador.usuario_login === 'admin_mon')) {
-            rolesArray = ['ADMINISTRADOR'];
+        const rolesArray = operador.roles ? operador.roles.split(',').map(r => r.trim()).filter(Boolean) : [];
+        if (rolesArray.length === 0) {
+            return res.status(403).json({ message: "El operador no tiene roles asignados. Contacte al administrador." });
         }
         const payload = {
             id_operador: operador.id_operador,
@@ -55,7 +55,11 @@ const login = async (req, res) => {
             roles: rolesArray
         };
 
-        const secret = process.env.JWT_SECRET || 'optica_hl_jwt_secret_2026';
+        const secret = process.env.JWT_SECRET;
+        if (!secret) {
+            console.error("❌ JWT_SECRET no está configurado en las variables de entorno.");
+            return res.status(500).json({ message: "Error de configuración del servidor de autenticación." });
+        }
         const token = jwt.sign(payload, secret, { expiresIn: '8h' });
 
         return res.status(200).json({
