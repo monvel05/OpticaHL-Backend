@@ -148,7 +148,14 @@ const desactivarProveedor = async (req, res) => {
     }
 };
 
-// Guardar compra y dar de alta artículos e inventario
+/**
+ * Registra una orden de compra a proveedor, da de alta sus artículos asociados en catálogo
+ * e incrementa el stock correspondiente en `inventario_sucursal` de la sucursal destino.
+ *
+ * @param {import('express').Request} req - Petición con cabecera `compra`, arreglo `items` e `id_sucursal`.
+ * @param {import('express').Response} res - Confirmación con `id_compra` generado.
+ * @returns {Promise<void>}
+ */
 const guardarCompra = async (req, res) => {
     const { compra, items } = req.body;
     const sucursalDestino = req.body.id_sucursal || 'HL01';
@@ -249,7 +256,15 @@ const guardarVale = async (req, res) => {
     }
 };
 
-// Imprimir Lote de Etiquetas ZPL en la Impresora Zebra
+/**
+ * Genera un lote de código ZPL para etiquetas térmicas Zebra validando el límite máximo
+ * por lote y el nombre de la impresora contra inyección de comandos del sistema operativo,
+ * e intenta enviarlo al spooler local devolviendo siempre el ZPL para fallback en Browser Print.
+ *
+ * @param {import('express').Request} req - Petición con arreglo `items` y `nombreImpresora` opcional.
+ * @param {import('express').Response} res - Resultado del envío y cadena `zpl` generada.
+ * @returns {Promise<void>}
+ */
 const imprimirEtiquetas = async (req, res) => {
     const { items, nombreImpresora } = req.body;
 

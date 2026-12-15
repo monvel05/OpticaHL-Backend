@@ -1,15 +1,14 @@
-const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
-const auditLogger = require('./middlewares/audit.middleware'); // Middleware de auditoría
+const auditLogger = require('./middlewares/audit.middleware');
 require('dotenv').config();
+
 if (process.env.NODE_ENV !== 'test') {
-    require('./services/recordatorio.service'); // Importamos el servicio de recordatorios para que se ejecute el cron
+  require('./services/recordatorio.service');
 }
 
-// IMPORTACIÓN DE RUTAS 
 const authRoutes = require('./routes/auth.routes');
 const proveedorRoutes = require('./routes/proveedor.routes');
 const marcaRoutes = require('./routes/marca.routes');
@@ -23,109 +22,115 @@ const reporteRoutes = require('./routes/reporte.routes');
 const facturacionRoutes = require('./routes/facturacion.routes');
 const sucursalRoutes = require('./routes/sucursal.routes');
 const descuentoRoutes = require('./routes/descuento.routes');
-const ordenReparacionRoutes = require('./routes/ordenreparacion.routes'); // Asegúrate de tener este archivo de rutas
+const ordenReparacionRoutes = require('./routes/ordenreparacion.routes');
 const soporteRoutes = require('./routes/soporte.routes');
 const correoService = require('./services/correo.service');
 
 const app = express();
 
-// Confiar en el primer proxy inverso (Nginx / ALB en AWS EC2) para obtener la IP real en rate-limit y audit_logs
+// Confiar en el primer proxy inverso (Nginx / ALB) para obtener la IP real en rate-limit y audit_logs
 app.set('trust proxy', 1);
-
-// Ocultar cabecera que delata tecnología de servidor
 app.disable('x-powered-by');
 
-// 🛡️ 1. Helmet: Asegura encabezados HTTP contra ataques comunes (XSS, clickjacking, etc.)
 app.use(helmet({
-    crossOriginResourcePolicy: { policy: "cross-origin" } // Permite renderizar PDFs y facturas en el navegador
+  crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 
-// 🛡️ 2. CORS restringido y configurable
 const defaultOrigins = [
-    'http://localhost:8100',
-    'http://localhost:4200',
-    'http://localhost:3000',
-    'http://127.0.0.1:8100',
-    'http://127.0.0.1:4200'
+  'http://localhost:8100',
+  'http://localhost:4200',
+  'http://localhost:3000',
+  'http://127.0.0.1:8100',
+  'http://127.0.0.1:4200'
 ];
 
+/**
+ * Normaliza un origen URL eliminando barras finales y preservando esquema, host y puerto.
+ *
+ * @param {string} item - Cadena de origen configurada en variables de entorno.
+ * @returns {string} Origen normalizado listo para comparación CORS.
+ */
 const normalizeOrigin = (item) => {
-    try {
-        if (!item.startsWith('http://') && !item.startsWith('https://')) return item.replace(/\/+$/, '');
-        return new URL(item).origin;
-    } catch {
-        return item.replace(/\/+$/, '');
+  try {
+    if (!item.startsWith('http://') && !item.startsWith('https://')) {
+      return item.replace(/\/+$/, '');
     }
+    return new URL(item).origin;
+  } catch {
+    return item.replace(/\/+$/, '');
+  }
 };
 
-const envOrigins = process.env.ALLOWED_ORIGINS 
-    ? process.env.ALLOWED_ORIGINS.split(',').map(o => normalizeOrigin(o.trim())).filter(Boolean)
-    : [];
+const envOrigins = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(',').map((o) => normalizeOrigin(o.trim())).filter(Boolean)
+  : [];
 
 const allowedOrigins = [...defaultOrigins, ...envOrigins];
 
+/**
+ * Verifica estrictamente si el hostname del origen corresponde a localhost o loopback.
+ * Evita falsos positivos con dominios maliciosos que contengan la subcadena "localhost".
+ *
+ * @param {string} origin - Cabecera Origin recibida en la petición HTTP.
+ * @returns {boolean} Verdadero si el hostname es exactamente localhost o 127.0.0.1.
+ */
 const isLocalhostOrigin = (origin) => {
-    try {
-        const parsed = new URL(origin);
-        return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-    } catch {
-        return false;
-    }
+  try {
+    const parsed = new URL(origin);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
 };
 
 const corsOptions = {
-    origin: (origin, callback) => {
-        // Permitir solicitudes sin origen (apps nativas Capacitor, scripts de servidor, Postman, etc.)
-        if (!origin) return callback(null, true);
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
 
-        const esValido = allowedOrigins.includes(origin) ||
-            origin.startsWith('capacitor://') ||
-            origin.startsWith('ionic://') ||
-            (process.env.NODE_ENV !== 'production' && isLocalhostOrigin(origin));
+    const esValido = allowedOrigins.includes(origin) ||
+      origin.startsWith('capacitor://') ||
+      origin.startsWith('ionic://') ||
+      (process.env.NODE_ENV !== 'production' && isLocalhostOrigin(origin));
 
-        if (esValido) {
-            return callback(null, true);
-        }
-        return callback(new Error(`Acceso bloqueado por política CORS: El origen ${origin} no está autorizado.`));
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    if (esValido) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Acceso bloqueado por política CORS: El origen ${origin} no está autorizado.`));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
 };
 
 app.use(cors(corsOptions));
 
-// 🛡️ 3. Limitador global de tasa para proteger la API contra abuso / DDoS
 const apiLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutos
-    max: 800, // Límite amplio para evitar falsos positivos con dashboards o polling
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: {
-        ok: false,
-        error: 'Demasiadas solicitudes desde esta IP, por favor intente nuevamente en unos minutos.'
-    }
+  windowMs: 15 * 60 * 1000,
+  max: 800,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    ok: false,
+    error: 'Demasiadas solicitudes desde esta IP, por favor intente nuevamente en unos minutos.'
+  }
 });
-app.use('/api', apiLimiter);
 
+app.use('/api', apiLimiter);
 app.use(express.json({ limit: '1mb' }));
 app.use(auditLogger);
 
-// Ruta de prueba
 app.get('/api/health', (req, res) => {
-    res.json({ status: 'OK', mensaje: 'API de Estadia Optica funcionando' });
+  res.json({ status: 'OK', mensaje: 'API de Estadia Optica funcionando' });
 });
 
-// ==========================================
-// USO DE RUTAS
-// ==========================================
 app.use('/api/auth', authRoutes);
 app.use('/api/proveedores', proveedorRoutes);
 app.use('/api/marcas', marcaRoutes);
 app.use('/api/articulos', articuloRoutes);
 app.use('/api/inventario', inventarioRoutes);
 app.use('/api/clientes', clienteRoutes);
-app.use('/api/ordenes/reparacion', ordenReparacionRoutes); // Montado antes de /api/ordenes para evitar solapamiento con /:id
+// Montado antes de /api/ordenes para evitar solapamiento con el parámetro dinámico /:id
+app.use('/api/ordenes/reparacion', ordenReparacionRoutes);
 app.use('/api/ordenes', ordenRoutes);
 app.use('/api/operadores', operadorRoutes);
 app.use('/api/caja', cajaRoutes);
@@ -136,131 +141,134 @@ app.use('/api/descuento', descuentoRoutes);
 app.use('/api/descuentos', descuentoRoutes);
 app.use('/api/soporte', soporteRoutes);
 
-// ==========================================
-// MANEJADOR GLOBAL DE ERRORES CON ALERTA POR CORREO
-// ==========================================
-app.use((err, req, res, next) => {
-    // Si es un error de política CORS, responder 403 limpiamente sin disparar alarma de soporte
-    if (err.message && err.message.includes('política CORS')) {
-        return res.status(403).json({
-            ok: false,
-            error: err.message
-        });
+/**
+ * Redacta campos sensibles del cuerpo HTTP antes de registrar o notificar errores (OWASP A09).
+ *
+ * @param {Object} body - Cuerpo original de la petición Express.
+ * @returns {Object} Copia sanitizada del cuerpo sin credenciales ni tokens.
+ */
+const sanitizarBody = (body) => {
+  if (!body || typeof body !== 'object') return body;
+  const limpio = { ...body };
+  const camposSensibles = ['password', 'nueva_password', 'confirmar_password', 'password_hash', 'token'];
+  for (const clave of camposSensibles) {
+    if (clave in limpio) {
+      limpio[clave] = '[REDACTED]';
     }
+  }
+  return limpio;
+};
 
-    console.error('💥 [Server Error]:', err);
-    
-    // Sanitizar campos sensibles antes de notificar al correo de soporte (OWASP A09)
-    const sanitizarBody = (body) => {
-        if (!body || typeof body !== 'object') return body;
-        const limpio = { ...body };
-        for (const clave of ['password', 'nueva_password', 'confirmar_password', 'password_hash', 'token']) {
-            if (clave in limpio) limpio[clave] = '[REDACTED]';
-        }
-        return limpio;
-    };
-
-    // Notificación asíncrona a soporte sin bloquear la respuesta
-    correoService.notificarFallaSistema({
-        error: err,
-        metodo: req.method,
-        ruta: req.originalUrl,
-        operador: req.user || null,
-        body: sanitizarBody(req.body)
-    }).catch(emailErr => {
-        console.warn('⚠️ No se pudo enviar correo de alerta de falla:', emailErr.message);
+app.use((err, req, res, next) => {
+  if (err.message && err.message.includes('política CORS')) {
+    return res.status(403).json({
+      ok: false,
+      error: err.message
     });
+  }
 
-    res.status(500).json({
-        ok: false,
-        error: 'Ocurrió un error inesperado en el servidor. El equipo de soporte ha sido notificado.'
-    });
+  console.error('[Server Error]:', err);
+
+  correoService.notificarFallaSistema({
+    error: err,
+    metodo: req.method,
+    ruta: req.originalUrl,
+    operador: req.user || null,
+    body: sanitizarBody(req.body)
+  }).catch((emailErr) => {
+    console.warn('[Server Warning] No se pudo enviar correo de alerta de falla:', emailErr.message);
+  });
+
+  res.status(500).json({
+    ok: false,
+    error: 'Ocurrió un error inesperado en el servidor. El equipo de soporte ha sido notificado.'
+  });
 });
 
-// Captura de errores no controlados a nivel de proceso
 if (process.env.NODE_ENV !== 'test') {
-    process.on('unhandledRejection', (reason, promise) => {
-        console.error('💥 [Unhandled Rejection]:', reason);
-        correoService.notificarFallaSistema({
-            error: reason instanceof Error ? reason : new Error(String(reason)),
-            metodo: 'PROCESO',
-            ruta: 'unhandledRejection',
-            operador: null,
-            body: null
-        }).catch(() => {});
-    });
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Unhandled Rejection]:', reason);
+    correoService.notificarFallaSistema({
+      error: reason instanceof Error ? reason : new Error(String(reason)),
+      metodo: 'PROCESO',
+      ruta: 'unhandledRejection',
+      operador: null,
+      body: null
+    }).catch(() => {});
+  });
 
-    process.on('uncaughtException', (err) => {
-        console.error('💥 [Uncaught Exception]:', err);
-        correoService.notificarFallaSistema({
-            error: err,
-            metodo: 'PROCESO',
-            ruta: 'uncaughtException',
-            operador: null,
-            body: null
-        }).catch(() => {});
-    });
+  process.on('uncaughtException', (err) => {
+    console.error('[Uncaught Exception]:', err);
+    correoService.notificarFallaSistema({
+      error: err,
+      metodo: 'PROCESO',
+      ruta: 'uncaughtException',
+      operador: null,
+      body: null
+    }).catch(() => {});
+  });
 }
 
-// Auto-ejecución no bloqueante del esquema de base de datos para producción
+/**
+ * Verifica y aplica migraciones idempotentes de esquema al arrancar el servidor
+ * (tablas auxiliares, columnas de revocación JWT y registros catálogo base).
+ *
+ * @returns {Promise<void>}
+ */
 const runSchemaAutoMigration = async () => {
-    try {
-        const pool = require('./config/db');
-        // 1. Crear solicitudes_traslado si no existe
-        await pool.query(`
-          CREATE TABLE IF NOT EXISTS solicitudes_traslado (
-            id_solicitud INT AUTO_INCREMENT PRIMARY KEY,
-            folio VARCHAR(50) UNIQUE NOT NULL,
-            id_articulo INT NOT NULL,
-            id_sucursal_origen VARCHAR(50) NOT NULL,
-            id_sucursal_destino VARCHAR(50) NOT NULL,
-            cantidad INT NOT NULL DEFAULT 1,
-            id_operador_solicita INT NULL,
-            id_operador_autoriza INT NULL,
-            estatus ENUM('PENDIENTE', 'ACEPTADA', 'RECHAZADA', 'RECIBIDA') DEFAULT 'PENDIENTE',
-            motivo TEXT NULL,
-            fecha_solicitud TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            fecha_autorizacion DATETIME NULL,
-            fecha_recepcion DATETIME NULL,
-            CONSTRAINT fk_traslado_art FOREIGN KEY (id_articulo) REFERENCES articulos(id_articulo),
-            INDEX idx_traslado_orig (id_sucursal_origen),
-            INDEX idx_traslado_dest (id_sucursal_destino)
-          ) ENGINE=InnoDB;
-        `).catch(e => console.warn('Aviso solicitudes_traslado auto:', e.message));
+  try {
+    const pool = require('./config/db');
 
-        // 2. Columna telefono en sucursales
-        const [sucCols] = await pool.query("SHOW COLUMNS FROM sucursales LIKE 'telefono'").catch(() => [[]]);
-        if (sucCols && sucCols.length === 0) {
-            await pool.query("ALTER TABLE sucursales ADD COLUMN telefono VARCHAR(20) AFTER direccion").catch(() => {});
-        }
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS solicitudes_traslado (
+        id_solicitud INT AUTO_INCREMENT PRIMARY KEY,
+        folio VARCHAR(50) UNIQUE NOT NULL,
+        id_articulo INT NOT NULL,
+        id_sucursal_origen VARCHAR(50) NOT NULL,
+        id_sucursal_destino VARCHAR(50) NOT NULL,
+        cantidad INT NOT NULL DEFAULT 1,
+        id_operador_solicita INT NULL,
+        id_operador_autoriza INT NULL,
+        estatus ENUM('PENDIENTE', 'ACEPTADA', 'RECHAZADA', 'RECIBIDA') DEFAULT 'PENDIENTE',
+        motivo TEXT NULL,
+        fecha_solicitud TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        fecha_autorizacion DATETIME NULL,
+        fecha_recepcion DATETIME NULL,
+        CONSTRAINT fk_traslado_art FOREIGN KEY (id_articulo) REFERENCES articulos(id_articulo),
+        INDEX idx_traslado_orig (id_sucursal_origen),
+        INDEX idx_traslado_dest (id_sucursal_destino)
+      ) ENGINE=InnoDB;
+    `).catch((e) => console.warn('[AutoMigration] Aviso solicitudes_traslado:', e.message));
 
-        // 2.5 Columna token_version en operadores para revocación inmediata de sesiones JWT (OWASP A07)
-        const [opCols] = await pool.query("SHOW COLUMNS FROM operadores LIKE 'token_version'").catch(() => [[]]);
-        if (opCols && opCols.length === 0) {
-            await pool.query("ALTER TABLE operadores ADD COLUMN token_version INT NOT NULL DEFAULT 1").catch(() => {});
-        }
-
-        // 3. Proveedor por defecto
-        await pool.query(`
-          INSERT INTO proveedores (id_proveedor, nombre, activo) 
-          VALUES (1, 'Proveedor General', 1) 
-          ON DUPLICATE KEY UPDATE activo = 1
-        `).catch(() => {});
-
-        const { asegurarTablaMarcas } = require('./controllers/marca.controller');
-        await asegurarTablaMarcas().catch(() => {});
-        console.log('✅ Verificación automática de tablas y columnas completada.');
-    } catch (e) {
-        console.warn('Aviso en runSchemaAutoMigration:', e.message);
+    const [sucCols] = await pool.query("SHOW COLUMNS FROM sucursales LIKE 'telefono'").catch(() => [[]]);
+    if (sucCols && sucCols.length === 0) {
+      await pool.query('ALTER TABLE sucursales ADD COLUMN telefono VARCHAR(20) AFTER direccion').catch(() => {});
     }
+
+    const [opCols] = await pool.query("SHOW COLUMNS FROM operadores LIKE 'token_version'").catch(() => [[]]);
+    if (opCols && opCols.length === 0) {
+      await pool.query('ALTER TABLE operadores ADD COLUMN token_version INT NOT NULL DEFAULT 1').catch(() => {});
+    }
+
+    await pool.query(`
+      INSERT INTO proveedores (id_proveedor, nombre, activo)
+      VALUES (1, 'Proveedor General', 1)
+      ON DUPLICATE KEY UPDATE activo = 1
+    `).catch(() => {});
+
+    const { asegurarTablaMarcas } = require('./controllers/marca.controller');
+    await asegurarTablaMarcas().catch(() => {});
+  } catch (e) {
+    console.warn('[AutoMigration] Error en verificación de esquema:', e.message);
+  }
 };
 
 const PORT = process.env.PORT || 3000;
 if (require.main === module) {
-    app.listen(PORT, () => {
-        console.log(`🚀 Servidor backend corriendo en http://localhost:${PORT}`);
-        runSchemaAutoMigration();
-    });
+  app.listen(PORT, () => {
+    console.info(`[OpticaHL API] Servidor activo en http://localhost:${PORT}`);
+    runSchemaAutoMigration();
+  });
 }
 
 module.exports = app;

@@ -172,11 +172,9 @@ exports.timbrarComprobante = async (payloadFacte) => {
       const matchUuid = xmlDecodificado ? xmlDecodificado.match(/UUID="([^"]+)"/i) : null;
       const uuid = matchUuid ? matchUuid[1] : (folioGenerado || crypto.randomUUID().toUpperCase());
 
-      console.log(`[FACTE SOAP SUCCESS]: Timbrado exitoso con UUID: ${uuid}`);
-
       return {
         exito: true,
-        uuid: uuid,
+        uuid,
         xml: xmlDecodificado,
         pdfBase64: pdf64,
         folio_generado: folioGenerado

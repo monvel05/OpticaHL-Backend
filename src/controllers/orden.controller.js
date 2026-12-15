@@ -3,14 +3,21 @@ const pool = require('../config/db');
 const PDFDocument = require('pdfkit');
 const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
 
-// Crear Orden de venta
+/**
+ * Crea una orden de venta de forma transaccional, registra su detalle de productos
+ * y descuenta de manera atómica el stock en `inventario_sucursal` validando disponibilidad.
+ *
+ * @param {import('express').Request} req - Petición con cliente, sucursal, total y lista de artículos.
+ * @param {import('express').Response} res - Respuesta con el folio generado (`ORD-<SUC>-<TS>`).
+ * @returns {Promise<void>}
+ */
 const crearOrden = async (req, res) => {
   const { id_cliente, id_sucursal, total } = req.body;
   const id_operador = resolverOperadorId(req);
   const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
 
   let listaArticulos = null;
-  for (let key in req.body) {
+  for (const key in req.body) {
     if (Array.isArray(req.body[key])) {
       listaArticulos = req.body[key];
       break;
@@ -18,10 +25,9 @@ const crearOrden = async (req, res) => {
   }
 
   if (!listaArticulos || !Array.isArray(listaArticulos) || listaArticulos.length === 0) {
-    console.error("❌ ERROR: No se encontró ningún arreglo de productos en req.body");
     return res.status(400).json({
       exito: false,
-      mensaje: 'El backend no recibió una lista de productos válida. Revisa la terminal.'
+      mensaje: 'El backend no recibió una lista de productos válida.'
     });
   }
 
@@ -81,11 +87,10 @@ const crearOrden = async (req, res) => {
     }
 
     await connection.commit();
-    console.log("✅ ¡Orden guardada con éxito en la Base de Datos!");
     res.status(201).json({ exito: true, mensaje: 'Orden creada con éxito', folio: folio_orden });
   } catch (error) {
     await connection.rollback();
-    console.error('❌ Error en la base de datos al crear orden:', error);
+    console.error('[Orden] Error en base de datos al crear orden:', error);
     const status = error.statusCode || 500;
     res.status(status).json({ exito: false, mensaje: status === 400 ? error.message : 'Error interno en la base de datos.' });
   } finally {
@@ -172,7 +177,14 @@ const modificarOrden = async (req, res) => {
   }
 };
 
-// Registrar Pago
+/**
+ * Registra un abono o liquidación contra una orden existente dentro de una transacción
+ * con bloqueo pesimista (`FOR UPDATE`), actualizando su estatus a `ANTICIPO` o `PAGADO`.
+ *
+ * @param {import('express').Request} req - Petición con folio en `params.id` y monto/método en `body`.
+ * @param {import('express').Response} res - Respuesta de confirmación del pago.
+ * @returns {Promise<void>}
+ */
 const registrarPago = async (req, res) => {
   const folio = req.params.id;
   const { monto, metodo_pago, id_sucursal } = req.body;
@@ -235,7 +247,15 @@ const registrarPago = async (req, res) => {
   }
 };
 
-// Cancelar Orden
+/**
+ * Cancela una orden de manera atómica: marca estatus `CANCELADA`, reintegra el stock
+ * de cada artículo en `inventario_sucursal` y registra el egreso de devolución en caja
+ * si existían pagos previos.
+ *
+ * @param {import('express').Request} req - Petición con folio en `params.id`.
+ * @param {import('express').Response} res - Respuesta de confirmación.
+ * @returns {Promise<void>}
+ */
 const cancelarOrden = async (req, res) => {
   const folio = req.params.id;
   const usuarioId = req.user?.id_operador || req.usuario?.id || req.user?.id || 1;
@@ -350,7 +370,7 @@ const generarPDFNotaVenta = async (req, res) => {
             nombreAtendio = operadores[0].nombre_completo;
           }
         } catch (dbErr) {
-          console.warn("⚠️ No se pudo consultar el nombre del operador en BD:", dbErr.message);
+          console.warn('[Orden] No se pudo consultar el nombre del operador en BD:', dbErr.message);
         }
       }
     }

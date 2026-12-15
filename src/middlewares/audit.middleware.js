@@ -1,42 +1,47 @@
-// src/middlewares/audit.middleware.js
-const db = require('../config/db'); // Importa tu pool de conexión actual
+const db = require('../config/db');
 
+/**
+ * Middleware de auditoría que registra en `audit_logs` las operaciones de escritura
+ * (POST, PUT, PATCH, DELETE) completadas con éxito (HTTP 2xx), omitiendo credenciales
+ * y campos sensibles del payload antes de persistirlos (OWASP A09).
+ *
+ * @param {import('express').Request} req - Petición HTTP entrante.
+ * @param {import('express').Response} res - Respuesta HTTP.
+ * @param {import('express').NextFunction} next - Siguiente middleware en la cadena.
+ */
 const auditLogger = async (req, res, next) => {
-    // Escuchamos el evento 'finish' para asegurarnos de registrar solo cuando la petición termine con éxito
-    res.on('finish', async () => {
-        const metodosAfectados = ['POST', 'PUT', 'PATCH', 'DELETE'];
-        
-        // Solo registramos si el método es de escritura y si el status code indica éxito (2xx)
-        if (metodosAfectados.includes(req.method) && res.statusCode >= 200 && res.statusCode < 300) {
-            try {
-                const idUsuario = req.user ? (req.user.id_operador || req.user.id) : null; // Obtenido del JWT
-                const accion = req.method;
-                const rutaAfectada = req.originalUrl;
-                const ip = req.ip || req.connection.remoteAddress;
-                
-                // Evitamos almacenar contraseñas o datos sensibles en los detalles (OWASP A09)
-                const copiaBody = req.body && typeof req.body === 'object' ? { ...req.body } : {};
-                for (const campoSensible of ['password', 'nueva_password', 'confirmar_password', 'password_hash', 'token']) {
-                    if (campoSensible in copiaBody) delete copiaBody[campoSensible];
-                }
-                const detalles = JSON.stringify(copiaBody);
+  res.on('finish', async () => {
+    const metodosAfectados = ['POST', 'PUT', 'PATCH', 'DELETE'];
 
-                // Consulta usando la estructura de tu db.js (usualmente db.query o db.execute)
-                const query = `
-                    INSERT INTO audit_logs (id_usuario, accion, ruta_afectada, detalles, direccion_ip) 
-                    VALUES (?, ?, ?, ?, ?)
-                `;
-                
-                // Si tu db.js exporta promesas, usamos await. Si usa callbacks, adáptalo.
-                await db.query(query, [idUsuario, accion, rutaAfectada, detalles, ip]);
+    if (metodosAfectados.includes(req.method) && res.statusCode >= 200 && res.statusCode < 300) {
+      try {
+        const idUsuario = req.user ? (req.user.id_operador || req.user.id) : null;
+        const accion = req.method;
+        const rutaAfectada = req.originalUrl;
+        const ip = req.ip || req.connection.remoteAddress;
 
-            } catch (error) {
-                console.error('Error crítico al escribir en el log de auditoría:', error);
-            }
+        const copiaBody = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+        const camposSensibles = ['password', 'nueva_password', 'confirmar_password', 'password_hash', 'token'];
+        for (const campo of camposSensibles) {
+          if (campo in copiaBody) {
+            delete copiaBody[campo];
+          }
         }
-    });
 
-    next();
+        const detalles = JSON.stringify(copiaBody);
+        const query = `
+          INSERT INTO audit_logs (id_usuario, accion, ruta_afectada, detalles, direccion_ip)
+          VALUES (?, ?, ?, ?, ?)
+        `;
+
+        await db.query(query, [idUsuario, accion, rutaAfectada, detalles, ip]);
+      } catch (error) {
+        console.error('[Audit] Error crítico al escribir en audit_logs:', error);
+      }
+    }
+  });
+
+  next();
 };
 
 module.exports = auditLogger;

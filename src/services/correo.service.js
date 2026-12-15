@@ -161,7 +161,6 @@ exports.enviarFactura = async (emailDestino, nombreCliente, folioFiscal, linkPdf
 
   try {
     await transporter.sendMail(mailOptions);
-    console.log(`[Correo Service] Factura enviada exitosamente a ${emailDestino} desde ${user}`);
     return true;
   } catch (error) {
     console.warn(`[Correo Service Error] No se pudo enviar factura a ${emailDestino}: ${error.message}`);
@@ -262,7 +261,6 @@ exports.enviarTicketVenta = async ({ emailDestino, folioOrden, nombreCliente, or
 
   try {
     await transporter.sendMail(mailOptions);
-    console.log(`[Correo Service] Ticket de venta enviado a ${emailDestino} desde ${user}`);
     return true;
   } catch (error) {
     console.warn(`[Correo Service Error] No se pudo enviar recibo a ${emailDestino}: ${error.message}`);
@@ -392,7 +390,6 @@ exports.enviarReporteUsuario = async ({ tipo, descripcion, operador = {}, sucurs
 
   try {
     await transporter.sendMail(mailOptions);
-    console.log(`[Correo Service] Reporte enviado a ${destino} desde ${creds.user} (${canalLabel}) para ${operadorNombre} (${operadorRol})`);
     return { ok: true };
   } catch (error) {
     console.error(`[Correo Service Error] Error enviando reporte a ${destino}:`, error.message);
@@ -482,7 +479,6 @@ exports.notificarFallaSistema = async ({ error, metodo, ruta, operador, body }) 
 
   try {
     await transporter.sendMail(mailOptions);
-    console.log(`[Correo Service] Alerta de error enviada exitosamente a ${destino}`);
     return true;
   } catch (err) {
     console.error(`[Correo Service Error] No se pudo enviar alerta de error a ${destino}:`, err.message);

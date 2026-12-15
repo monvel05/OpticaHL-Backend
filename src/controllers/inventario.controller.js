@@ -80,9 +80,15 @@ const actualizarStock = async (req, res) => {
   }
 };
 
-// ==========================================
-// TRASLADAR STOCK (De una sucursal a otra)
-// ==========================================
+/**
+ * Transfiere stock de un artículo entre dos sucursales de forma atómica:
+ * descuenta de la sucursal origen validando disponibilidad, incrementa en destino
+ * mediante upsert (`ON DUPLICATE KEY UPDATE`) y registra la operación en `audit_logs`.
+ *
+ * @param {import('express').Request} req - Petición con `id_articulo`, origen, destino y cantidad.
+ * @param {import('express').Response} res - Respuesta de confirmación del traslado directo.
+ * @returns {Promise<void>}
+ */
 const trasladarStock = async (req, res) => {
   const id_articulo = req.params.id_articulo || req.body.id_articulo;
   const { id_sucursal_origen, id_sucursal_destino, cantidad, id_operador } =
@@ -213,9 +219,15 @@ const consultarArmazones = async (req, res) => {
   }
 };
 
-// ==========================================
-// INVENTARIO GENERAL PAGINADO (MULTI-SUCURSAL)
-// ==========================================
+/**
+ * Consulta el inventario general paginado con soporte multi-sucursal y filtrado por categoría.
+ * Cuando `id_sucursal` corresponde a todas las sucursales, agrega existencias de sucursales activas
+ * y adjunta el mapa `stocks_sucursales` por cada artículo devuelto.
+ *
+ * @param {import('express').Request} req - Petición con filtros `id_sucursal`, `categoria`, `page` y `limit`.
+ * @param {import('express').Response} res - Lista paginada de artículos con desglose de stock por sucursal.
+ * @returns {Promise<void>}
+ */
 const obtenerInventarioGeneral = async (req, res) => {
   const { id_sucursal, categoria } = req.query;
   const page = parseInt(req.query.page) || 1;
@@ -366,9 +378,14 @@ const buscarProductosCaja = async (req, res) => {
   }
 };
 
-// ==========================================
-// 🔍 BUSCADOR UNIVERSAL MULTI-SUCURSAL
-// ==========================================
+/**
+ * Ejecuta una búsqueda transversal de artículos por código, nombre, marca o categoría,
+ * devolviendo la matriz completa de existencias por cada sucursal activa para coordinar traslados.
+ *
+ * @param {import('express').Request} req - Petición con término de búsqueda en `query.q` o `query.search`.
+ * @param {import('express').Response} res - Catálogo de sucursales activas y artículos con mapa de stock.
+ * @returns {Promise<void>}
+ */
 const buscadorUniversal = async (req, res) => {
   const query = req.query.q || req.query.search || '';
 
@@ -613,6 +630,15 @@ const obtenerSolicitudesTraslado = async (req, res) => {
   }
 };
 
+/**
+ * Autoriza (`ACEPTAR`) o rechaza (`RECHAZAR`) una solicitud de traslado pendiente bajo bloqueo
+ * pesimista (`FOR UPDATE`). Al aceptar, descuenta atómicamente el inventario de la sucursal origen
+ * y genera el registro de auditoría para la ficha de salida.
+ *
+ * @param {import('express').Request} req - Petición con `params.id` y `body.accion` (`ACEPTAR` | `RECHAZAR`).
+ * @param {import('express').Response} res - Confirmación del cambio de estatus y folio de salida.
+ * @returns {Promise<void>}
+ */
 const responderSolicitudTraslado = async (req, res) => {
   const { id } = req.params;
   const { accion } = req.body; // 'ACEPTAR' o 'RECHAZAR'
@@ -697,6 +723,14 @@ const responderSolicitudTraslado = async (req, res) => {
   }
 };
 
+/**
+ * Confirma la recepción física de un traslado en estatus `ACEPTADA`, ingresando las unidades
+ * en la sucursal destino y cerrando el ciclo de la solicitud en estatus `RECIBIDA`.
+ *
+ * @param {import('express').Request} req - Petición con identificador de solicitud en `params.id`.
+ * @param {import('express').Response} res - Respuesta de confirmación de ingreso a inventario.
+ * @returns {Promise<void>}
+ */
 const recibirSolicitudTraslado = async (req, res) => {
   const { id } = req.params;
   const conexion = await pool.getConnection();

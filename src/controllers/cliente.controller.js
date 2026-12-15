@@ -41,7 +41,15 @@ const crearCliente = async (req, res) => {
     }
 };
 
-// 🎯 HISTORIAL COMPLETO: Clínico (Graduaciones) + Materiales (Compras Reales)
+/**
+ * Recupera el expediente consolidado de un paciente combinando dos fuentes:
+ * el historial clínico de graduaciones (`graduacion_orden`) y el historial comercial
+ * de compras reales de materiales (`ORD-%`).
+ *
+ * @param {import('express').Request} req - Petición con `params.id` (ID del cliente).
+ * @param {import('express').Response} res - Objeto `{ clinico, materiales }` con ambos historiales ordenados por fecha.
+ * @returns {Promise<void>}
+ */
 const obtenerHistorial = async (req, res) => {
     const clienteId = req.params.id;
 
@@ -144,7 +152,14 @@ const buscarClientes = async (req, res) => {
     }
 };
 
-// Guardar nueva receta (Manejo de Transacción)
+/**
+ * Registra una nueva prescripción refractiva (RX) de manera transaccional creando
+ * la orden clínica (`RX-<id_cliente>-<ts>`) y su registro asociado en `graduacion_orden`.
+ *
+ * @param {import('express').Request} req - Petición con `params.id` y medidas OD/OI, DP y observaciones.
+ * @param {import('express').Response} res - Respuesta con el folio clínico `RX-*` generado.
+ * @returns {Promise<void>}
+ */
 const guardarNuevaRX = async (req, res) => {
     const clienteId = req.params.id;
     const id_operador = resolverOperadorId(req);

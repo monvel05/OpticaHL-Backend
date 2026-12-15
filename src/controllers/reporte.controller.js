@@ -310,6 +310,16 @@ const obtenerSucursales = async (req, res) => {
   }
 };
 
+/**
+ * Construye dinámicamente la cláusula SQL y parámetros seguros para filtrar reportes
+ * por ventana temporal (`DIARIO`, `SEMANAL`, `ANUAL`, `PERSONALIZADO`, `TODO` o 180 días por defecto).
+ *
+ * @param {string} rangoTiempo - Identificador de periodo solicitado por el dashboard.
+ * @param {string} fechaInicio - Fecha inicial `YYYY-MM-DD` (solo para rango `PERSONALIZADO`).
+ * @param {string} fechaFin - Fecha final `YYYY-MM-DD` (solo para rango `PERSONALIZADO`).
+ * @param {string} [campoFecha='m.fecha_hora'] - Nombre de la columna fecha SQL sobre la que se aplica el filtro.
+ * @returns {{ condition: string, params: string[] }} Fragmento SQL parametrizado y valores asociados.
+ */
 function construirFiltroFechaSQL(rangoTiempo, fechaInicio, fechaFin, campoFecha = 'm.fecha_hora') {
   let condition = '';
   const params = [];
@@ -465,7 +475,12 @@ const obtenerDashboardBajaRotacion = async (req, res) => {
 };
 
 /**
- * Dashboard DB 4: Métricas Financieras
+ * Calcula los indicadores financieros del dashboard ejecutivo (ingreso real, proyección,
+ * márgenes bruto y neto, cumplimiento de meta y serie histórica mensual de hasta 12 meses).
+ *
+ * @param {import('express').Request} req - Petición con `id_sucursal` y parámetros de rango de fechas.
+ * @param {import('express').Response} res - Objeto con KPIs financieros e histórico mensual.
+ * @returns {Promise<void>}
  */
 const obtenerDashboardMetricasFinancieras = async (req, res) => {
   const { id_sucursal, rangoTiempo, fechaInicio, fechaFin } = req.query;

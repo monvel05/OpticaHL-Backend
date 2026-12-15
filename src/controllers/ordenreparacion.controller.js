@@ -15,7 +15,14 @@ const getVentasTransporter = () => {
   };
 };
 
-// 1. Crear Orden de Reparación
+/**
+ * Crea una orden de servicio de reparación junto con sus detalles de refacciones
+ * y envía una notificación por correo al cliente cuando se proporciona dirección.
+ *
+ * @param {import('express').Request} req - Petición con datos de reparación y arreglo `detalles`.
+ * @param {import('express').Response} res - Respuesta con el `id_reparacion` generado.
+ * @returns {Promise<void>}
+ */
 exports.crearOrdenReparacion = async (req, res) => {
   try {
     const { id_cliente, email_cliente, armazon, observaciones, mano_obra, total, detalles } = req.body;
@@ -62,8 +69,9 @@ exports.crearOrdenReparacion = async (req, res) => {
         };
 
         mailConfig.transporter.sendMail(mailOptions, (err) => {
-          if (err) console.error('Error al enviar correo:', err);
-          else console.log(`📧 Correo enviado a ${email_cliente}`);
+          if (err) {
+            console.error('[OrdenReparacion] Error al enviar correo:', err);
+          }
         });
       }
     }
@@ -80,7 +88,13 @@ exports.crearOrdenReparacion = async (req, res) => {
 };
 
 
-// 2. Generar y descargar el PDF de la orden
+/**
+ * Genera y transmite en flujo el comprobante PDF de una orden de reparación.
+ *
+ * @param {import('express').Request} req - Petición con el identificador `params.id`.
+ * @param {import('express').Response} res - Flujo binario `application/pdf`.
+ * @returns {Promise<void>}
+ */
 exports.obtenerPdfReparacion = async (req, res) => {
   try {
     const { id } = req.params;

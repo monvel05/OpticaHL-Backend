@@ -1,8 +1,7 @@
-const pool = require("../config/db");
-const nodemailer = require("nodemailer");
-const PDFDocument = require("pdfkit");
-const correoService = require("../services/correo.service");
-const { resolverSucursalOperativa, resolverOperadorId } = require("../utils/securityHelpers");
+const pool = require('../config/db');
+const PDFDocument = require('pdfkit');
+const correoService = require('../services/correo.service');
+const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
 
 /**
  * @function enviarReciboPago
@@ -141,8 +140,14 @@ const obtenerOrdenParaCobro = async (req, res) => {
 };
 
 /**
- * @function procesarPago
- * @description Procesa pagos (Ingresos de órdenes / Venta Exprés) y egresos (gastos de caja)
+ * Procesa los tres flujos financieros de caja:
+ * 1) Egresos / gastos operativos.
+ * 2) Ventas exprés de mostrador sin folio previo (con descuento transaccional de stock).
+ * 3) Pagos y abonos vinculados a una orden de cliente (con bloqueo `FOR UPDATE` y envío de recibo).
+ *
+ * @param {import('express').Request} req - Petición con tipo de movimiento, monto, método y datos de orden/artículos.
+ * @param {import('express').Response} res - Respuesta con el resumen del recibo generado.
+ * @returns {Promise<void>}
  */
 const procesarPago = async (req, res) => {
   const {
@@ -238,10 +243,10 @@ const procesarPago = async (req, res) => {
               );
 
               if (resultado.affectedRows === 0) {
-                console.warn(`⚠️ Sin registro de inventario en sucursal ${sucursalActual} para id_articulo ${idArt}`);
+                console.warn(`[Caja] Sin registro de inventario en sucursal ${sucursalActual} para id_articulo ${idArt}`);
               }
             } catch (errStock) {
-              console.error(`❌ Error descontando stock para id_articulo ${idArt}:`, errStock.message);
+              console.error(`[Caja] Error descontando stock para id_articulo ${idArt}:`, errStock.message);
             }
           }
         }
