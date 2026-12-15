@@ -1,4 +1,10 @@
 const pool = require('../config/db');
+const {
+    esEmailValido,
+    resolverSucursalOperativa,
+    resolverOperadorId,
+    sanitizarPaginacion
+} = require('../utils/securityHelpers');
 
 // Alta de Cliente
 const crearCliente = async (req, res) => {
@@ -12,14 +18,20 @@ const crearCliente = async (req, res) => {
         return res.status(400).json({ error: "El nombre completo del cliente es obligatorio." });
     }
 
+    if (email && !esEmailValido(String(email))) {
+        return res.status(400).json({ error: "El correo electrónico proporcionado no tiene un formato válido." });
+    }
+
+    const idOperadorCreador = resolverOperadorId(req, creado_por);
+
     try {
         const query = `INSERT INTO clientes 
             (nombre_completo, rfc, telefono, celular, email, domicilio, colonia, cp, localidad, estado, creado_por) 
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
         
         const [result] = await pool.query(query, [
-            nombre_completo.trim(), rfc || null, telefono || null, celular || null, email || null, 
-            domicilio || null, colonia || null, cp || null, localidad || null, estado || null, creado_por || 1
+            nombre_completo.trim(), rfc || null, telefono || null, celular || null, email ? String(email).trim() : null, 
+            domicilio || null, colonia || null, cp || null, localidad || null, estado || null, idOperadorCreador
         ]);
         
         res.status(201).json({ id_cliente: result.insertId, message: "Cliente registrado exitosamente" });
@@ -79,15 +91,16 @@ const obtenerHistorial = async (req, res) => {
 
     } catch (error) {
         console.error("Error al recuperar el historial completo:", error);
-        res.status(500).json({ error: "Error interno del servidor", details: error.message });
+        res.status(500).json({
+            error: "Error interno del servidor",
+            details: process.env.NODE_ENV === 'development' ? error.message : undefined
+        });
     }
 };
 
-// Obtener clientes con paginacion
+// Obtener clientes con paginacion acotada (máx. 100 por página - OWASP A04)
 const obtenerClientes = async (req, res) => {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 50;
-    const offset = (page - 1) * limit;
+    const { limit, offset } = sanitizarPaginacion(req.query, 50, 100);
 
     try {
         const query = `
@@ -104,12 +117,10 @@ const obtenerClientes = async (req, res) => {
     }
 };
 
-// Buscar clientes con paginacion
+// Buscar clientes con paginacion acotada (máx. 100 por página - OWASP A04)
 const buscarClientes = async (req, res) => {
     const { q } = req.query; 
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 50;
-    const offset = (page - 1) * limit;
+    const { limit, offset } = sanitizarPaginacion(req.query, 50, 100);
     
     if (!q) {
         return res.status(400).json({ error: "Debes proporcionar un término de búsqueda." });
@@ -136,7 +147,7 @@ const buscarClientes = async (req, res) => {
 // Guardar nueva receta (Manejo de Transacción)
 const guardarNuevaRX = async (req, res) => {
     const clienteId = req.params.id;
-    const id_operador = req.user?.id_operador || req.user?.id || req.usuario?.id || 1;
+    const id_operador = resolverOperadorId(req);
     
     const { 
         od_esfera, od_cilindro, od_eje, od_adicion, 
@@ -145,7 +156,7 @@ const guardarNuevaRX = async (req, res) => {
         id_sucursal
     } = req.body;
 
-    const sucursalActiva = id_sucursal || 'HL01';
+    const sucursalActiva = resolverSucursalOperativa(req, id_sucursal);
 
     const connection = await pool.getConnection();
 
@@ -185,7 +196,10 @@ const guardarNuevaRX = async (req, res) => {
     } catch (error) {
         await connection.rollback();
         console.error("Error al guardar RX con nueva estructura:", error);
-        res.status(500).json({ error: "Error interno al guardar el historial clínico estructurado.", details: error.message });
+        res.status(500).json({
+            error: "Error interno al guardar el historial clínico estructurado.",
+            details: process.env.NODE_ENV === 'development' ? error.message : undefined
+        });
     } finally {
         connection.release(); 
     }

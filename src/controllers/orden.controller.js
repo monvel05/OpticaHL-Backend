@@ -1,11 +1,13 @@
 // src/controllers/orden.controller.js
 const pool = require('../config/db');
 const PDFDocument = require('pdfkit');
+const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
 
 // Crear Orden de venta
 const crearOrden = async (req, res) => {
   const { id_cliente, id_sucursal, total } = req.body;
-  const id_operador = req.user?.id_operador || req.usuario?.id || req.user?.id || 1;
+  const id_operador = resolverOperadorId(req);
+  const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
 
   let listaArticulos = null;
   for (let key in req.body) {
@@ -15,12 +17,28 @@ const crearOrden = async (req, res) => {
     }
   }
 
-  if (!listaArticulos || !Array.isArray(listaArticulos)) {
+  if (!listaArticulos || !Array.isArray(listaArticulos) || listaArticulos.length === 0) {
     console.error("❌ ERROR: No se encontró ningún arreglo de productos en req.body");
     return res.status(400).json({
       exito: false,
       mensaje: 'El backend no recibió una lista de productos válida. Revisa la terminal.'
     });
+  }
+
+  const totalNum = parseFloat(total || 0);
+  if (!Number.isFinite(totalNum) || totalNum < 0) {
+    return res.status(400).json({ exito: false, mensaje: 'El total de la orden no puede ser negativo.' });
+  }
+
+  for (const item of listaArticulos) {
+    const cantidad = Number(item.cantidad ?? item.qty ?? item.cant ?? 1);
+    const precio = Number(item.precio_unitario ?? item.precio ?? item.precio_venta ?? item.costo ?? 0);
+    if (!Number.isFinite(cantidad) || cantidad <= 0 || !Number.isFinite(precio) || precio < 0) {
+      return res.status(400).json({
+        exito: false,
+        mensaje: 'Cada artículo debe tener cantidad mayor a 0 y precio unitario mayor o igual a 0.'
+      });
+    }
   }
 
   const safeIdCliente = id_cliente || null;
@@ -29,12 +47,12 @@ const crearOrden = async (req, res) => {
   try {
     await connection.beginTransaction();
 
-    const folio_orden = `ORD-${id_sucursal || 'HL01'}-${Date.now()}`;
+    const folio_orden = `ORD-${sucursalSegura}-${Date.now()}`;
 
     await connection.query(
       `INSERT INTO orden (folio_orden, id_sucursal, fecha_emision, id_cliente, id_operador, total, estatus) 
        VALUES (?, ?, NOW(), ?, ?, ?, 'PENDIENTE')`,
-      [folio_orden, id_sucursal || 'HL01', safeIdCliente, id_operador, total || 0]
+      [folio_orden, sucursalSegura, safeIdCliente, id_operador, totalNum]
     );
 
     for (let item of listaArticulos) {
@@ -52,11 +70,11 @@ const crearOrden = async (req, res) => {
         `UPDATE inventario_sucursal 
          SET stock_actual = stock_actual - ? 
          WHERE id_articulo = ? AND id_sucursal = ? AND stock_actual >= ?`,
-        [cantidad, idArticulo, id_sucursal || 'HL01', cantidad]
+        [cantidad, idArticulo, sucursalSegura, cantidad]
       );
 
       if (resStock.affectedRows === 0) {
-        const errStock = new Error(`Stock insuficiente para el artículo ${idArticulo} en la sucursal ${id_sucursal || 'HL01'}.`);
+        const errStock = new Error(`Stock insuficiente para el artículo ${idArticulo} en la sucursal ${sucursalSegura}.`);
         errStock.statusCode = 400;
         throw errStock;
       }
@@ -158,7 +176,8 @@ const modificarOrden = async (req, res) => {
 const registrarPago = async (req, res) => {
   const folio = req.params.id;
   const { monto, metodo_pago, id_sucursal } = req.body;
-  const usuarioId = req.user?.id_operador || req.usuario?.id || req.user?.id || 1;
+  const usuarioId = resolverOperadorId(req);
+  const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
   const montoNum = parseFloat(monto);
 
   if (!Number.isFinite(montoNum) || montoNum <= 0) {
@@ -191,7 +210,7 @@ const registrarPago = async (req, res) => {
     await connection.query(
       `INSERT INTO movimientos_caja (id_sucursal, id_operador, folio_orden, tipo_movimiento, metodo_pago, monto, fecha_hora, concepto) 
        VALUES (?, ?, ?, 'INGRESO', ?, ?, NOW(), 'Abono a Orden')`,
-      [id_sucursal || 'HL01', usuarioId, folio, metodo_pago, montoNum]
+      [sucursalSegura, usuarioId, folio, metodo_pago, montoNum]
     );
 
     const [pagos] = await connection.query(

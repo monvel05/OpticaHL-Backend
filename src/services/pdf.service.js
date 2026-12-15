@@ -12,8 +12,20 @@ const fs = require('fs');
 exports.generarFacturaPDF = (datos, nombreArchivo) => {
   return new Promise((resolve, reject) => {
     try {
-      const outputDir = path.join(__dirname, '../../public/facturas');
-      const outputPath = path.join(outputDir, nombreArchivo);
+      // Prevención de Path Traversal (OWASP A03)
+      if (!nombreArchivo || typeof nombreArchivo !== 'string' || nombreArchivo.includes('..') || /[\\/]/.test(nombreArchivo)) {
+        return reject(new Error('Nombre de archivo PDF inválido.'));
+      }
+      const safeFilename = path.basename(nombreArchivo);
+      if (!/^[a-zA-Z0-9._-]+\.pdf$/i.test(safeFilename)) {
+        return reject(new Error('Nombre de archivo PDF contiene caracteres no permitidos.'));
+      }
+
+      const outputDir = path.resolve(__dirname, '../../public/facturas');
+      const outputPath = path.resolve(outputDir, safeFilename);
+      if (!outputPath.startsWith(outputDir + path.sep)) {
+        return reject(new Error('Ruta de salida fuera del directorio permitido.'));
+      }
 
       if (!fs.existsSync(outputDir)) {
         fs.mkdirSync(outputDir, { recursive: true });
@@ -100,7 +112,8 @@ exports.generarFacturaPDF = (datos, nombreArchivo) => {
       doc.end();
 
       writeStream.on('finish', () => {
-        resolve(`http://localhost:3000/facturas/${nombreArchivo}`);
+        const baseUrl = (process.env.PUBLIC_URL || 'http://localhost:3000').replace(/\/+$/, '');
+        resolve(`${baseUrl}/facturas/${safeFilename}`);
       });
 
       writeStream.on('error', (err) => {

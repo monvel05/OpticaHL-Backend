@@ -34,7 +34,7 @@ router.post('/', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJA', 'CAJER@', 'FAC
 // ✏️ NUEVA: Actualizar datos personales del cliente (Soluciona el error 404 al presionar CAMBIAR)
 router.put('/:id', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJER@', 'FACTURADOR@', 'Optometrista', 'OPTOMETRISTA']), clienteController.actualizarCliente);
 
-// 🗑️ NUEVA: Eliminar cliente en modo edición
-router.delete('/:id', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJER@', 'FACTURADOR@', 'Optometrista', 'OPTOMETRISTA']), clienteController.eliminarCliente);
+// 🗑️ Eliminar cliente (restringido a ADMINISTRADOR por principio de mínimo privilegio - OWASP A01)
+router.delete('/:id', checkRole(['ADMINISTRADOR']), clienteController.eliminarCliente);
 
 module.exports = router;

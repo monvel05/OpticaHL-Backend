@@ -2,6 +2,7 @@ const pool = require("../config/db");
 const nodemailer = require("nodemailer");
 const PDFDocument = require("pdfkit");
 const correoService = require("../services/correo.service");
+const { resolverSucursalOperativa, resolverOperadorId } = require("../utils/securityHelpers");
 
 /**
  * @function enviarReciboPago
@@ -159,11 +160,12 @@ const procesarPago = async (req, res) => {
   } = req.body;
 
   const tipoMov = (tipo_movimiento || 'INGRESO').toUpperCase();
-  const id_operador = req.user?.id_operador || req.user?.id || req.usuario?.id || 1;
-  const pagoIngresado = parseFloat(monto || 0);
+  const id_operador = resolverOperadorId(req);
+  const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
+  const pagoIngresado = parseFloat(monto);
 
-  if (pagoIngresado <= 0) {
-    return res.status(400).json({ mensaje: "El monto debe ser mayor a $0." });
+  if (!Number.isFinite(pagoIngresado) || pagoIngresado <= 0) {
+    return res.status(400).json({ mensaje: "El monto debe ser un número mayor a $0." });
   }
 
   // 1. SI ES UN EGRESO / GASTO DE CAJA
@@ -174,7 +176,7 @@ const procesarPago = async (req, res) => {
          (id_sucursal, id_operador, folio_orden, id_gasto, tipo_movimiento, metodo_pago, monto, fecha_hora, concepto) 
          VALUES (?, ?, ?, ?, 'EGRESO', ?, ?, NOW(), ?)`,
         [
-          id_sucursal || "HL01",
+          sucursalSegura,
           id_operador,
           null,
           id_gasto || 1,
@@ -209,7 +211,7 @@ const procesarPago = async (req, res) => {
          (id_sucursal, id_operador, folio_orden, tipo_movimiento, metodo_pago, monto, fecha_hora, concepto) 
          VALUES (?, ?, NULL, 'INGRESO', ?, ?, NOW(), ?)`,
         [
-          id_sucursal || "HL01",
+          sucursalSegura,
           id_operador,
           (metodo_pago || 'EFECTIVO').toUpperCase(),
           pagoIngresado,
@@ -219,7 +221,7 @@ const procesarPago = async (req, res) => {
 
       // b) Descontar stock_actual de la tabla inventario_sucursal
       if (Array.isArray(items) && items.length > 0) {
-        const sucursalActual = id_sucursal || "HL01";
+        const sucursalActual = sucursalSegura;
 
         for (const item of items) {
           const cant = parseInt(item.cantidad || 1, 10);
@@ -311,7 +313,7 @@ const procesarPago = async (req, res) => {
        (id_sucursal, id_operador, folio_orden, tipo_movimiento, metodo_pago, monto, fecha_hora, concepto) 
        VALUES (?, ?, ?, 'INGRESO', ?, ?, NOW(), ?)`,
       [
-        id_sucursal || "HL01",
+        sucursalSegura,
         id_operador,
         folioReal,
         (metodo_pago || 'EFECTIVO').toUpperCase(),

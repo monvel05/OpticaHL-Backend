@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
+const pool = require('../config/db');
 
-const verifyToken = (req, res, next) => {
+const verifyToken = async (req, res, next) => {
     let token = null;
     const authHeader = req.header('Authorization');
 
@@ -21,7 +22,35 @@ const verifyToken = (req, res, next) => {
 
     try {
         const verified = jwt.verify(token, process.env.JWT_SECRET);
-        req.user = verified; 
+
+        // Revocación inmediata de sesiones mediante token_version y estado activo (OWASP A07)
+        if (verified && verified.token_version !== undefined && verified.id_operador) {
+            try {
+                const [rows] = await pool.query(
+                    'SELECT activo, COALESCE(token_version, 1) AS token_version FROM operadores WHERE id_operador = ?',
+                    [verified.id_operador]
+                );
+
+                if (
+                    !rows ||
+                    rows.length === 0 ||
+                    Number(rows[0].activo) !== 1 ||
+                    Number(rows[0].token_version) !== Number(verified.token_version)
+                ) {
+                    return res.status(401).json({
+                        message: "Sesión revocada o usuario inactivo. Inicia sesión nuevamente."
+                    });
+                }
+            } catch (dbErr) {
+                // Si la columna aún no existe antes de correr la migración, no tumbar el servicio en caliente
+                if (dbErr && dbErr.code !== 'ER_BAD_FIELD_ERROR') {
+                    console.error('⚠️ Error validando estado de sesión:', dbErr.message);
+                    return res.status(500).json({ message: "Error al validar la sesión activa." });
+                }
+            }
+        }
+
+        req.user = verified;
         next();
     } catch (error) {
         // Mantenemos solo el log cuando el token sea FALSO o haya EXPIRADO para depurar intentos de hackeo o sesiones caducadas
