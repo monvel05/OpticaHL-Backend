@@ -2,7 +2,25 @@
 
 const RFC_REGEX = /^([A-ZÑ&]{3,4})(\d{6})([A-Z\d]{3})$/i;
 const CP_REGEX = /^\d{5}$/;
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Validación de correo en tiempo lineal O(n) inmune a ReDoS (CodeQL js/polynomial-redos).
+ */
+const esEmailValido = (email) => {
+  if (typeof email !== 'string') return false;
+  const valor = email.trim();
+  if (valor.length === 0 || valor.length > 254 || /\s/.test(valor)) return false;
+
+  const partes = valor.split('@');
+  if (partes.length !== 2) return false;
+
+  const [local, dominio] = partes;
+  if (!local || local.length > 64 || !dominio || dominio.length > 253) return false;
+  if (!dominio.includes('.') || dominio.startsWith('.') || dominio.endsWith('.')) return false;
+
+  const etiquetas = dominio.split('.');
+  return etiquetas.every((et) => et.length > 0 && et.length <= 63 && /^[a-zA-Z0-9-]+$/.test(et));
+};
 
 const esAdministrador = (user) => {
   if (!user || !user.roles) return false;
@@ -50,7 +68,7 @@ const sanitizarPaginacion = (query = {}, defaultLimit = 50, maxLimit = 100) => {
 module.exports = {
   RFC_REGEX,
   CP_REGEX,
-  EMAIL_REGEX,
+  esEmailValido,
   esAdministrador,
   resolverSucursalOperativa,
   resolverOperadorId,

@@ -1,6 +1,6 @@
 const pool = require('../config/db');
 const {
-    EMAIL_REGEX,
+    esEmailValido,
     resolverSucursalOperativa,
     resolverOperadorId,
     sanitizarPaginacion
@@ -18,7 +18,7 @@ const crearCliente = async (req, res) => {
         return res.status(400).json({ error: "El nombre completo del cliente es obligatorio." });
     }
 
-    if (email && !EMAIL_REGEX.test(String(email).trim())) {
+    if (email && !esEmailValido(String(email))) {
         return res.status(400).json({ error: "El correo electrónico proporcionado no tiene un formato válido." });
     }
 

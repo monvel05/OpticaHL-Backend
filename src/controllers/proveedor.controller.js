@@ -2,19 +2,24 @@ const pool = require('../config/db');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { generarZPLEtiquetaOptica } = require('../utils/zplGenerator');
 
 // Validación estricta del nombre de impresora para prevenir OS Command Injection (OWASP A03)
 const PRINTER_NAME_REGEX = /^[a-zA-Z0-9_\-. ]{1,64}$/;
+const MAX_ETIQUETAS_LOTE = 500;
 
 const sanitizarErrorDetalle = (error) =>
     process.env.NODE_ENV === 'development' ? error.message : undefined;
 
 const enviarZplAlSpooler = (zplCompleto, printer, callback) => {
-    const tempFile = path.join(os.tmpdir(), `opticahl-zpl-${crypto.randomUUID()}.zpl`);
-    fs.writeFileSync(tempFile, zplCompleto, 'utf8');
+    // Subdirectorio temporal atómico con permisos 0o700 (previene js/insecure-temporary-file)
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opticahl-zpl-'));
+    const tempFile = path.join(tempDir, 'etiquetas.zpl');
+
+    // Solo permitir caracteres ASCII imprimibles de ZPL en el buffer escrito al spooler
+    const zplSanitizado = String(zplCompleto || '').replace(/[^\x20-\x7E\r\n]/g, '').slice(0, 262144);
+    fs.writeFileSync(tempFile, zplSanitizado, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
 
     const cmd = process.platform === 'win32' ? 'print' : 'lpr';
     const args = process.platform === 'win32'
@@ -22,7 +27,7 @@ const enviarZplAlSpooler = (zplCompleto, printer, callback) => {
         : ['-P', printer, tempFile];
 
     execFile(cmd, args, { windowsHide: true, timeout: 10000 }, (error) => {
-        fs.unlink(tempFile, () => {});
+        fs.rm(tempDir, { recursive: true, force: true }, () => {});
         callback(error);
     });
 };
@@ -254,12 +259,20 @@ const imprimirEtiquetas = async (req, res) => {
         }
 
         let zplCompleto = '';
-        items.forEach(item => {
-            const copias = parseInt(item.cantidad) || 1;
+        let totalEtiquetas = 0;
+        for (const item of items) {
+            const copias = Math.min(Math.max(parseInt(item.cantidad, 10) || 1, 1), MAX_ETIQUETAS_LOTE);
+            if (totalEtiquetas + copias > MAX_ETIQUETAS_LOTE) {
+                return res.status(400).json({
+                    success: false,
+                    message: `El lote excede el máximo permitido de ${MAX_ETIQUETAS_LOTE} etiquetas.`
+                });
+            }
+            totalEtiquetas += copias;
             for (let i = 0; i < copias; i++) {
                 zplCompleto += generarZPLEtiquetaOptica(item) + '\n';
             }
-        });
+        }
 
         const printer = (nombreImpresora || 'ZebraDesigner').trim();
         if (!PRINTER_NAME_REGEX.test(printer)) {
@@ -318,7 +331,7 @@ const reimprimirEtiquetaIndividual = async (req, res) => {
 
         const articulo = rows[0];
         let zplCompleto = '';
-        const numCopias = parseInt(cantidad) || 1;
+        const numCopias = Math.min(Math.max(parseInt(cantidad, 10) || 1, 1), MAX_ETIQUETAS_LOTE);
 
         for (let i = 0; i < numCopias; i++) {
             zplCompleto += generarZPLEtiquetaOptica(articulo) + '\n';
