@@ -247,11 +247,14 @@ const procesarPago = async (req, res) => {
                 [cant, idArt, sucursalActual]
               );
 
+              const idArtLog = String(idArt).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+              const sucursalLog = String(sucursalActual || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+
               if (resultado.affectedRows === 0) {
-                console.warn(`[Caja] Sin registro de inventario en sucursal ${sucursalActual} para id_articulo ${idArt}`);
+                console.warn('[Caja] Sin registro de inventario en sucursal %s para id_articulo %s', sucursalLog, idArtLog);
               }
             } catch (errStock) {
-              console.error(`[Caja] Error descontando stock para id_articulo ${idArt}:`, errStock.message);
+              console.error('[Caja] Error descontando stock para id_articulo %s: %s', String(idArt).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32), errStock.message);
             }
           }
         }
@@ -422,8 +425,9 @@ const descargarTicketPDF = async (req, res) => {
 
     const sucursal = await obtenerDatosSucursal(pool, orden.id_sucursal || req.user?.id_sucursal);
 
+    const folioArchivo = String(folioReal || 'orden').replace(/[^a-zA-Z0-9._-]/g, '_');
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename=Ticket_${folioReal}.pdf`);
+    res.setHeader("Content-Disposition", `inline; filename=Ticket_${folioArchivo}.pdf`);
 
     generarTicketOrdenTermico(res, {
       folio: folioReal,

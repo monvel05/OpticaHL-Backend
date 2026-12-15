@@ -98,7 +98,9 @@ const crearOrden = async (req, res) => {
       );
 
       if (resStock.affectedRows === 0) {
-        const errStock = new Error(`Stock insuficiente para el artículo ${idArticulo} en la sucursal ${sucursalSegura}.`);
+        const idArticuloSeguro = String(idArticulo).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+        const sucursalLog = String(sucursalSegura).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+        const errStock = new Error(`Stock insuficiente para el artículo ${idArticuloSeguro} en la sucursal ${sucursalLog}.`);
         errStock.statusCode = 400;
         throw errStock;
       }
@@ -108,8 +110,12 @@ const crearOrden = async (req, res) => {
     res.status(201).json({ exito: true, mensaje: 'Orden creada con éxito', folio: folio_orden });
   } catch (error) {
     await connection.rollback();
-    console.error('[Orden] Error en base de datos al crear orden:', error);
     const status = error.statusCode || 500;
+    if (status === 400) {
+      console.warn('[Orden] Validación rechazada al crear orden (400): stock insuficiente.');
+    } else {
+      console.error('[Orden] Error en base de datos al crear orden:', error.code || error.name || 'DB_ERROR');
+    }
     res.status(status).json({ exito: false, mensaje: status === 400 ? error.message : 'Error interno en la base de datos.' });
   } finally {
     connection.release();
@@ -493,8 +499,9 @@ const generarPDFNotaVenta = async (req, res) => {
       orden.fecha_entrega_estimada ||
       '';
 
+    const folioArchivo = String(orden.folio_orden || 'orden').replace(/[^a-zA-Z0-9._-]/g, '_');
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename=Orden_${folioReal}.pdf`);
+    res.setHeader("Content-Disposition", `inline; filename=Orden_${folioArchivo}.pdf`);
 
     generarOrdenTresTalonesPDF(res, {
       tipo: 'ORDEN',

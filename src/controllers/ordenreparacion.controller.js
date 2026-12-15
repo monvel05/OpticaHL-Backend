@@ -190,8 +190,9 @@ exports.obtenerPdfReparacion = async (req, res) => {
       orden.fecha_entrega_estimada ||
       '';
 
+    const idRepArchivo = Number.parseInt(orden.id_reparacion, 10) || 0;
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename=Orden_Reparacion_${id}.pdf`);
+    res.setHeader('Content-Disposition', `inline; filename=Orden_Reparacion_${idRepArchivo}.pdf`);
 
     generarOrdenTresTalonesPDF(res, {
       tipo: 'REPARACION',

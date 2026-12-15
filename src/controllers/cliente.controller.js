@@ -415,8 +415,9 @@ const descargarRecetaPDF = async (req, res) => {
             req.user?.nombre ||
             'Optometrista';
 
+        const folioArchivo = String(rx.folio || 'receta').replace(/[^a-zA-Z0-9._-]/g, '_');
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `inline; filename=Receta_${rx.folio}.pdf`);
+        res.setHeader('Content-Disposition', `inline; filename=Receta_${folioArchivo}.pdf`);
 
         generarRecetaMedicaPDF(res, {
             folio: rx.folio,
