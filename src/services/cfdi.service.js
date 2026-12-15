@@ -1,118 +1,122 @@
+/**
+ * Sanitiza texto libre para cumplir con las restricciones del conector FACTE,
+ * eliminando comillas, símbolos prohibidos y delimitadores estructurales (`$`, `|`, `=`).
+ *
+ * @param {string} texto - Cadena original proveniente del cliente o concepto.
+ * @returns {string} Texto sanitizado y con espacios normalizados.
+ */
+const limpiarTextoFacte = (texto) =>
+  String(texto || '')
+    .replace(/["'°´‘’$|=\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 /**
- * Convierte un objeto de datos de la orden en la cadena infocfdi requerida por FACTE
- * @param {Object} datos - JSON validado proveniente del controlador
- * @returns {String} Cadena separada por $
+ * Serializa los datos fiscales de una venta u orden en la cadena `infocfdi`
+ * delimitada por `$` y `|` exigida por el WebService SOAP de FACTE (CFDI 4.0).
+ * Incluye automáticamente los nodos de Factura Global cuando el RFC es `XAXX010101000`.
+ *
+ * @param {Object} datos - Datos estructurados de cabecera, receptor y conceptos.
+ * @param {string} datos.serie - Serie del comprobante (ej. `FAC`).
+ * @param {string|number} datos.folio - Folio interno del comprobante.
+ * @param {string} datos.fecha - Fecha de emisión en formato `YYYY-MM-DD`.
+ * @param {Object} datos.cliente - Datos fiscales del receptor (RFC, nombre, CP, régimen fiscal).
+ * @param {Array<Object>} datos.conceptos - Lista de conceptos gravados a facturar.
+ * @returns {string} Cadena `infocfdi` lista para transmitirse al PAC.
  */
 const construirInfoCfdi = (datos) => {
-    // Validar si es una Factura Global (Público en General)
-    const esFacturaGlobal = datos.cliente.rfc === 'XAXX010101000';
+  const esFacturaGlobal = datos.cliente.rfc === 'XAXX010101000';
 
-    // 1. Construir la cabecera base
-    const cabecera = [
-        `Serie=${datos.serie}`,
-        `Folio=${datos.folio}`,
-        `Fecha=${datos.fecha}`, // Formato YYYY-MM-DD
-        `FormaPago=${datos.formaPago}`, // ej. 03
-        `CondicionesDePago=${datos.condiciones || ''}`,
-        `SubTotal=${parseFloat(datos.subTotal).toFixed(2)}`,
-        `Descuento=${parseFloat(datos.descuento).toFixed(2)}`,
-        `Moneda=${datos.moneda || 'MXN'}`,
-        `TipoCambio=${datos.tipoCambio || '1.0000'}`,
-        `Total=${parseFloat(datos.total).toFixed(2)}`,
-        `TipoDeComprobante=${datos.tipoComprobante || 'I'}`,
-        `MetodoPago=${datos.metodoPago || 'PUE'}`,
-        `Confirmacion=`,
-        `LeyendasFiscales=`,
-        `pagare=No`,
-        `UsoCFDI=${datos.usoCfdi}`,
-        `exportacion=${datos.exportacion || '01'}` // Nuevo CFDI 4.0
+  const cabecera = [
+    `Serie=${datos.serie}`,
+    `Folio=${datos.folio}`,
+    `Fecha=${datos.fecha}`,
+    `FormaPago=${datos.formaPago}`,
+    `CondicionesDePago=${datos.condiciones || ''}`,
+    `SubTotal=${parseFloat(datos.subTotal).toFixed(2)}`,
+    `Descuento=${parseFloat(datos.descuento).toFixed(2)}`,
+    `Moneda=${datos.moneda || 'MXN'}`,
+    `TipoCambio=${datos.tipoCambio || '1.0000'}`,
+    `Total=${parseFloat(datos.total).toFixed(2)}`,
+    `TipoDeComprobante=${datos.tipoComprobante || 'I'}`,
+    `MetodoPago=${datos.metodoPago || 'PUE'}`,
+    'Confirmacion=',
+    'LeyendasFiscales=',
+    'pagare=No',
+    `UsoCFDI=${datos.usoCfdi}`,
+    `exportacion=${datos.exportacion || '01'}`
+  ];
+
+  if (esFacturaGlobal) {
+    cabecera.push('meses=01');
+    cabecera.push('periodicidad=01');
+    cabecera.push(`ano=${new Date().getFullYear()}`);
+  }
+
+  const nombreSano = limpiarTextoFacte(datos.cliente.nombre).toUpperCase();
+
+  const receptor = [
+    `rfc_receptor=${limpiarTextoFacte(datos.cliente.rfc).toUpperCase()}`,
+    `nombre_receptor=${nombreSano}`,
+    `calle_receptor=${limpiarTextoFacte(datos.cliente.calle)}`,
+    `no_calle_receptor=${limpiarTextoFacte(datos.cliente.noExterior)}`,
+    `no_calle_int_receptor=${limpiarTextoFacte(datos.cliente.noInterior)}`,
+    `colonia_receptor=${limpiarTextoFacte(datos.cliente.colonia)}`,
+    `ciudad_receptor=${limpiarTextoFacte(datos.cliente.ciudad)}`,
+    `estado_receptor=${limpiarTextoFacte(datos.cliente.estado)}`,
+    'pais_receptor=Mexico',
+    `cp_receptor=${limpiarTextoFacte(datos.cliente.cp)}`,
+    `RegimenFiscal_receptor=${limpiarTextoFacte(datos.cliente.regimenFiscal)}`,
+    'nota_totales1=',
+    'nota_totales2=',
+    'nota_general=Factura generada por Sistema OpticaHL',
+    `cant_conceptos=${datos.conceptos.length}`
+  ];
+
+  const conceptosString = datos.conceptos.map((c, index) => {
+    const descSana = limpiarTextoFacte(c.descripcion);
+    const noIdentSano = limpiarTextoFacte(c.noIdentificacion);
+
+    const partesConcepto = [
+      c.objImp || '02',
+      c.claveProdServ,
+      noIdentSano,
+      parseFloat(c.cantidad).toFixed(4),
+      c.claveUnidad,
+      descSana,
+      parseFloat(c.valorUnitario).toFixed(4),
+      parseFloat(c.descuento).toFixed(2),
+      c.tipoFactorDesc || '0',
+      c.tasaCuotaDesc || '0.0000',
+      c.tipoFactorIva || '1',
+      c.tasaCuotaIva || '0.1600',
+      c.tipoFactorRetIva || '0',
+      c.tasaCuotaRetIva || '0.0000',
+      c.tipoFactorRetIsr || '0',
+      c.tasaCuotaRetIsr || '0.0000',
+      c.tipoFactorIeps || '0',
+      c.tasaCuotaIeps || '0.0000',
+      c.especialIeps || '0',
+      c.causaIva || '0',
+      c.tipoFactorRetIeps || '0',
+      c.tasaCuotaRetIeps || '0.0000',
+      c.cuentaPredial || ''
     ];
 
-    // 1.5 Agregar nodos de CFDI Global SOLO si aplica según el RFC[cite: 4]
-    if (esFacturaGlobal) {
-        cabecera.push(`meses=01`);
-        cabecera.push(`periodicidad=01`);
-        cabecera.push(`ano=${new Date().getFullYear()}`);
-    }
+    return `concepto${index + 1}=${partesConcepto.join('|')}|`;
+  });
 
-    // Filtro de seguridad: FACTE prohíbe " ° ' ´ ‘ ’ y los delimitadores $, |, = rompen infocfdi
-    const limpiarTextoFacte = (texto) =>
-        String(texto || '')
-            .replace(/["'°´‘’$|=\r\n]+/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
+  const pie = [
+    'carta_porte=',
+    `email=${datos.cliente.email || ''}`,
+    'suc_fiscal=',
+    'docs_relacionados='
+  ];
 
-    const nombreSano = limpiarTextoFacte(datos.cliente.nombre).toUpperCase();
-
-    // 2. Datos del Receptor
-    const receptor = [
-        `rfc_receptor=${limpiarTextoFacte(datos.cliente.rfc).toUpperCase()}`,
-        `nombre_receptor=${nombreSano}`, 
-        `calle_receptor=${limpiarTextoFacte(datos.cliente.calle)}`,
-        `no_calle_receptor=${limpiarTextoFacte(datos.cliente.noExterior)}`,
-        `no_calle_int_receptor=${limpiarTextoFacte(datos.cliente.noInterior)}`,
-        `colonia_receptor=${limpiarTextoFacte(datos.cliente.colonia)}`,
-        `ciudad_receptor=${limpiarTextoFacte(datos.cliente.ciudad)}`,
-        `estado_receptor=${limpiarTextoFacte(datos.cliente.estado)}`,
-        `pais_receptor=Mexico`,
-        `cp_receptor=${limpiarTextoFacte(datos.cliente.cp)}`, // Requerido en v4.0[cite: 4]
-        `RegimenFiscal_receptor=${limpiarTextoFacte(datos.cliente.regimenFiscal)}`, // Nuevo CFDI 4.0[cite: 4]
-        `nota_totales1=`,
-        `nota_totales2=`,
-        `nota_general=Factura generada por Sistema OpticaHL`,
-        `cant_conceptos=${datos.conceptos.length}`
-    ];
-
-    // 3. Construir los conceptos separados por |
-    const conceptosString = datos.conceptos.map((c, index) => {
-        const descSana = limpiarTextoFacte(c.descripcion);
-        const noIdentSano = limpiarTextoFacte(c.noIdentificacion);
-
-        const partesConcepto = [
-            c.objImp || '02', // Objeto de Impuesto (Nuevo)[cite: 4]
-            c.claveProdServ,
-            noIdentSano,
-            parseFloat(c.cantidad).toFixed(4),
-            c.claveUnidad,
-            descSana,
-            parseFloat(c.valorUnitario).toFixed(4),
-            parseFloat(c.descuento).toFixed(2),
-            c.tipoFactorDesc || '0',
-            c.tasaCuotaDesc || '0.0000',
-            c.tipoFactorIva || '1', 
-            c.tasaCuotaIva || '0.1600',
-            c.tipoFactorRetIva || '0', 
-            c.tasaCuotaRetIva || '0.0000',
-            c.tipoFactorRetIsr || '0',
-            c.tasaCuotaRetIsr || '0.0000',
-            c.tipoFactorIeps || '0',
-            c.tasaCuotaIeps || '0.0000',
-            c.especialIeps || '0',
-            c.causaIva || '0',
-            c.tipoFactorRetIeps || '0',
-            c.tasaCuotaRetIeps || '0.0000',
-            c.cuentaPredial || ''
-        ];
-        
-        // Unir con pipe | y agregar el formato conceptoX=[cite: 4]
-        return `concepto${index + 1}=${partesConcepto.join('|')}|`; 
-    });
-
-    // 4. Campos finales opcionales
-    const pie = [
-        `carta_porte=`,
-        `email=${datos.cliente.email || ''}`,
-        `suc_fiscal=`,
-        `docs_relacionados=`
-    ];
-
-    // 5. Concatenar todo separando con $[cite: 4]
-    const infocfdi = [...cabecera, ...receptor, ...conceptosString, ...pie].join('$');
-    
-    return `$${infocfdi}`;
+  const infocfdi = [...cabecera, ...receptor, ...conceptosString, ...pie].join('$');
+  return `$${infocfdi}`;
 };
 
 module.exports = {
-    construirInfoCfdi
+  construirInfoCfdi
 };

@@ -55,9 +55,13 @@ const obtenerOrdenesParaFacturar = async (req, res) => {
 };
 
 /**
- * @function obtenerDetallesOrdenes
- * @description Obtiene los detalles combinados de uno o múltiples folios de orden
- * @route GET /api/facturacion/ordenes-detalles
+ * Consolida los datos fiscales del receptor y los conceptos gravados de uno o múltiples
+ * folios de orden, calculando el valor unitario sin IVA (16%) y asignando claves SAT
+ * predeterminadas listas para su edición antes del timbrado CFDI 4.0.
+ *
+ * @param {import('express').Request} req - Petición con `query.folios` (cadena separada por comas o arreglo).
+ * @param {import('express').Response} res - Respuesta con cliente consolidado, conceptos y encabezados.
+ * @returns {Promise<void>}
  */
 const obtenerDetallesOrdenes = async (req, res) => {
   const { folios } = req.query; // Puede ser un string separado por comas o array
@@ -139,9 +143,15 @@ const obtenerDetallesOrdenes = async (req, res) => {
 };
 
 /**
- * @function timbrarFactura
- * @description Timbra una factura para 1 o más folios con soporte de conceptos personalizados/falsos
- * @route POST /api/facturacion/timbrar
+ * Orquesta el timbrado CFDI 4.0 para uno o varios folios de orden:
+ * valida RFC y código postal fiscal, desglosa IVA y totales, invoca al PAC FACTE
+ * (con soporte de fallback simulado si `FACTE_ALLOW_MOCK=true`), genera o persiste el PDF,
+ * guarda la factura y el registro en `cfdi_timbrado` de forma transaccional y dispara
+ * el envío asíncrono por correo electrónico.
+ *
+ * @param {import('express').Request} req - Petición con folios, parámetros fiscales SAT y conceptos/cliente opcionales.
+ * @param {import('express').Response} res - Respuesta con `num_factura`, `uuid`, `pdf_url` y totales fiscales.
+ * @returns {Promise<void>}
  */
 const timbrarFactura = async (req, res) => {
   const { 

@@ -1,6 +1,7 @@
 const pool = require('../config/db');
-const PDFDocument = require('pdfkit');
 const nodemailer = require('nodemailer');
+const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
+const { obtenerDatosSucursal, generarOrdenTresTalonesPDF } = require('../services/impresion');
 
 const getVentasTransporter = () => {
   const user = process.env.MAIL_VENTAS_USER || process.env.EMAIL_USER;
@@ -15,27 +16,75 @@ const getVentasTransporter = () => {
   };
 };
 
-// 1. Crear Orden de Reparación
+/**
+ * Crea una orden de servicio de reparación junto con sus detalles de refacciones
+ * y envía una notificación por correo al cliente cuando se proporciona dirección.
+ *
+ * @param {import('express').Request} req - Petición con datos de reparación y arreglo `detalles` o `items`.
+ * @param {import('express').Response} res - Respuesta con el `id_reparacion` generado.
+ * @returns {Promise<void>}
+ */
 exports.crearOrdenReparacion = async (req, res) => {
   try {
-    const { id_cliente, email_cliente, armazon, observaciones, mano_obra, total, detalles } = req.body;
+    const {
+      id_cliente,
+      email_cliente,
+      armazon,
+      observaciones,
+      descripcion_falla,
+      mano_obra,
+      total,
+      detalles,
+      items,
+      id_sucursal,
+      fecha_entrega_estimada
+    } = req.body;
 
-    // Guardar en la nueva tabla: ordenes_reparacion
-    const [result] = await pool.query(
-      `INSERT INTO ordenes_reparacion (id_cliente, armazon, observaciones, mano_obra, total, estado, fecha_creacion) 
-       VALUES (?, ?, ?, ?, ?, 'PENDIENTE_PAGO', NOW())`,
-      [id_cliente, armazon, observaciones, mano_obra || 0, total]
-    );
+    const notasRep = observaciones || descripcion_falla || '';
+    const listaDetalles = Array.isArray(detalles) ? detalles : (Array.isArray(items) ? items : []);
+    const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
+    const idOperador = resolverOperadorId(req);
+
+    // Guardar en ordenes_reparacion (con soporte para columnas extendidas)
+    let result;
+    try {
+      [result] = await pool.query(
+        `INSERT INTO ordenes_reparacion
+          (id_cliente, armazon, observaciones, mano_obra, total, estado, fecha_creacion, id_sucursal, id_operador, fecha_entrega_estimada)
+         VALUES (?, ?, ?, ?, ?, 'PENDIENTE_PAGO', NOW(), ?, ?, ?)`,
+        [
+          id_cliente,
+          armazon,
+          notasRep,
+          mano_obra || 0,
+          total || 0,
+          sucursalSegura,
+          idOperador,
+          fecha_entrega_estimada ? String(fecha_entrega_estimada).trim() : null
+        ]
+      );
+    } catch {
+      [result] = await pool.query(
+        `INSERT INTO ordenes_reparacion (id_cliente, armazon, observaciones, mano_obra, total, estado, fecha_creacion) 
+         VALUES (?, ?, ?, ?, ?, 'PENDIENTE_PAGO', NOW())`,
+        [id_cliente, armazon, notasRep, mano_obra || 0, total || 0]
+      );
+    }
 
     const id_reparacion = result.insertId;
 
     // Guardar los detalles de piezas/refacciones
-    if (detalles && detalles.length > 0) {
-      for (const item of detalles) {
+    if (listaDetalles.length > 0) {
+      for (const item of listaDetalles) {
+        const concepto = item.concepto || item.nombre || 'Refacción / Ajuste';
+        const cantidad = Number(item.cantidad || 1);
+        const precioUnit = Number(item.precio_unitario ?? item.precio ?? 0);
+        const subtotal = Number(item.subtotal ?? (precioUnit * cantidad));
+
         await pool.query(
           `INSERT INTO ordenes_reparacion_detalles (id_reparacion, concepto, cantidad, precio_unitario, subtotal) 
            VALUES (?, ?, ?, ?, ?)`,
-          [id_reparacion, item.concepto, item.cantidad, item.precio_unitario, item.subtotal]
+          [id_reparacion, concepto, cantidad, precioUnit, subtotal]
         );
       }
     }
@@ -45,16 +94,16 @@ exports.crearOrdenReparacion = async (req, res) => {
       const mailConfig = getVentasTransporter();
       if (mailConfig) {
         const mailOptions = {
-          from: `"Óptica HL" <${mailConfig.user}>`,
+          from: `"Hospital de Lentes" <${mailConfig.user}>`,
           to: email_cliente,
-          subject: `Orden de Reparación #${id_reparacion} - Óptica HL`,
+          subject: `Orden de Reparación #${id_reparacion} - Hospital de Lentes`,
           html: `
             <div style="font-family: Arial, sans-serif; color: #333;">
               <h2 style="color: #008020;">¡Hola! Tu orden de reparación ha sido registrada</h2>
-              <p><strong>Folio de Servicio:</strong> #${id_reparacion}</p>
+              <p><strong>Folio de Servicio:</strong> REP-${id_reparacion}</p>
               <p><strong>Armazón:</strong> ${armazon || 'Genérico'}</p>
-              <p><strong>Detalles:</strong> ${observaciones}</p>
-              <p style="font-size: 1.1em;"><strong>Total a pagar en Caja:</strong> $${Number(total).toFixed(2)}</p>
+              <p><strong>Detalles:</strong> ${notasRep}</p>
+              <p style="font-size: 1.1em;"><strong>Total a pagar en Caja:</strong> $${Number(total || 0).toFixed(2)}</p>
               <hr>
               <p>Puedes pasar a caja para realizar tu pago. ¡Gracias por tu preferencia!</p>
             </div>
@@ -62,8 +111,9 @@ exports.crearOrdenReparacion = async (req, res) => {
         };
 
         mailConfig.transporter.sendMail(mailOptions, (err) => {
-          if (err) console.error('Error al enviar correo:', err);
-          else console.log(`📧 Correo enviado a ${email_cliente}`);
+          if (err) {
+            console.error('[OrdenReparacion] Error al enviar correo:', err);
+          }
         });
       }
     }
@@ -80,14 +130,21 @@ exports.crearOrdenReparacion = async (req, res) => {
 };
 
 
-// 2. Generar y descargar el PDF de la orden
+/**
+ * Genera y transmite el PDF de orden de reparación en papel pre-cortado de 3 talones
+ * (21.6 cm × 11.2 cm), sin examen de la vista, sin precios unitarios ni precios en laboratorio,
+ * y con leyendas legales en el talón del cliente.
+ *
+ * @param {import('express').Request} req - Petición con el identificador `params.id`.
+ * @param {import('express').Response} res - Flujo binario `application/pdf`.
+ * @returns {Promise<void>}
+ */
 exports.obtenerPdfReparacion = async (req, res) => {
   try {
     const { id } = req.params;
 
-    // Consulta limpia con los campos reales de la tabla 'clientes'
     const [filas] = await pool.query(
-      `SELECT r.*, c.nombre_completo, c.telefono, c.email 
+      `SELECT r.*, c.nombre_completo, COALESCE(c.telefono, c.celular) AS telefono, c.email
        FROM ordenes_reparacion r 
        LEFT JOIN clientes c ON r.id_cliente = c.id_cliente 
        WHERE r.id_reparacion = ?`, 
@@ -95,7 +152,7 @@ exports.obtenerPdfReparacion = async (req, res) => {
     );
 
     if (filas.length === 0) {
-      return res.status(404).json({ error: 'Orden no encontrada' });
+      return res.status(404).json({ error: 'Orden de reparación no encontrada' });
     }
 
     const orden = filas[0];
@@ -104,51 +161,58 @@ exports.obtenerPdfReparacion = async (req, res) => {
       [id]
     );
 
-    const doc = new PDFDocument({ margin: 40 });
-
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename=Orden_Reparacion_${id}.pdf`);
-    doc.pipe(res);
-
-    // Encabezado
-    doc.fillColor('#008020').fontSize(20).text('ÓPTICA HL', { align: 'center' });
-    doc.fillColor('#333333').fontSize(14).text('Comprobante de Servicio de Reparación', { align: 'center' }).moveDown();
-
-    // Datos del Trabajo
-    doc.fontSize(10)
-       .text(`Folio de Servicio: #${orden.id_reparacion}`)
-       .text(`Fecha: ${orden.fecha_creacion ? new Date(orden.fecha_creacion).toLocaleDateString() : new Date().toLocaleDateString()}`)
-       .text(`Cliente: ${orden.nombre_completo || 'Cliente General'}`)
-       .text(`Teléfono: ${orden.telefono || 'N/A'}`)
-       .text(`Armazón: ${orden.armazon || 'N/A'}`)
-       .text(`Observaciones: ${orden.observaciones || 'Sin observaciones'}`)
-       .moveDown();
-
-    // Tabla de Detalle
-    doc.fillColor('#008020').text('---------------------------------------------------------------------------------');
-    doc.text('Concepto / Insumo                                              Cant.    Precio     Subtotal');
-    doc.text('---------------------------------------------------------------------------------').fillColor('#333333');
-
-    if (detalles && detalles.length > 0) {
-      detalles.forEach(item => {
-        const concepto = (item.concepto || '').padEnd(50);
-        const cant = item.cantidad || 1;
-        const precio = Number(item.precio_unitario || 0).toFixed(2);
-        const subt = Number(item.subtotal || 0).toFixed(2);
-
-        doc.text(`${concepto} ${cant}      $${precio}    $${subt}`);
-      });
+    let nombreAtendio = req.query.operador ? decodeURIComponent(req.query.operador).trim() : '';
+    if (!nombreAtendio && orden.id_operador) {
+      try {
+        const [opRows] = await pool.query('SELECT nombre_completo FROM operadores WHERE id_operador = ?', [orden.id_operador]);
+        if (opRows?.[0]?.nombre_completo) nombreAtendio = opRows[0].nombre_completo;
+      } catch {
+        // Ignorar si no existe
+      }
+    }
+    if (!nombreAtendio) {
+      nombreAtendio = req.user?.nombre_completo || req.user?.nombre || 'Mostrador';
     }
 
-    doc.fillColor('#008020').text('---------------------------------------------------------------------------------');
-    doc.fontSize(12).text(`TOTAL A PAGAR EN CAJA: $${Number(orden.total || 0).toFixed(2)}`, { align: 'right' }).moveDown();
+    const sucursal = await obtenerDatosSucursal(pool, orden.id_sucursal || req.user?.id_sucursal);
 
-    doc.fontSize(9).fillColor('#666666').text('Presente este ticket en caja para realizar su pago.', { align: 'center' });
+    const itemsRep = (detalles || []).map((item) => ({
+      cantidad: item.cantidad || 1,
+      descripcion: item.concepto || 'Refacción'
+    }));
 
-    doc.end();
+    if (Number(orden.mano_obra || 0) > 0) {
+      itemsRep.push({ cantidad: 1, descripcion: 'Servicio de mano de obra / taller' });
+    }
+
+    const entregaFinal =
+      (req.query.entrega ? decodeURIComponent(req.query.entrega).trim() : '') ||
+      orden.fecha_entrega_estimada ||
+      '';
+
+    const idRepArchivo = Number.parseInt(orden.id_reparacion, 10) || 0;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename=Orden_Reparacion_${idRepArchivo}.pdf`);
+
+    generarOrdenTresTalonesPDF(res, {
+      tipo: 'REPARACION',
+      folio: `REP-${orden.id_reparacion}`,
+      fechaEmision: orden.fecha_creacion || new Date(),
+      pacienteNombre: orden.nombre_completo || 'Cliente General',
+      pacienteTelefono: orden.telefono,
+      operadorNombre: nombreAtendio,
+      sucursal,
+      graduacion: null, // En reparación NO se incluye examen de la vista
+      armazon: orden.armazon || '',
+      items: itemsRep,
+      notas: orden.observaciones || '',
+      fechaEntregaEstimada: entregaFinal,
+      total: orden.total || 0,
+      anticipo: 0
+    });
 
   } catch (error) {
-    console.error('Error al generar PDF:', error);
-    res.status(500).json({ error: 'Error al generar el PDF de la orden' });
+    console.error('Error al generar PDF de reparación:', error);
+    res.status(500).json({ error: 'Error al generar el PDF de la orden de reparación' });
   }
 };

@@ -1,9 +1,15 @@
 // src/controllers/articulo.controller.js
 const pool = require("../config/db");
 
-// ==========================================
-// CREATE: Crear un nuevo artículo (Transacción)
-// ==========================================
+/**
+ * Registra un nuevo artículo dentro de una transacción SQL: resuelve proveedor y operador válidos
+ * para preservar integridad referencial, crea la cabecera en `articulos` y, salvo para servicios,
+ * inserta especificaciones técnicas en `articulo_detalle` e inicializa el stock por sucursal.
+ *
+ * @param {import('express').Request} req - Petición con datos comerciales, técnicos y mapa `stocks_sucursales`.
+ * @param {import('express').Response} res - Respuesta con el `id_articulo` creado.
+ * @returns {Promise<void>}
+ */
 const crearArticulo = async (req, res) => {
   const { 
     codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad,
@@ -211,9 +217,14 @@ const obtenerArticulos = async (req, res) => {
   }
 };
 
-// ==========================================
-// UPDATE: Actualizar datos de un artículo
-// ==========================================
+/**
+ * Actualiza transaccionalmente los datos generales, especificaciones técnicas y existencias
+ * por sucursal de un artículo existente.
+ *
+ * @param {import('express').Request} req - Petición con `params.id_articulo` y campos actualizados.
+ * @param {import('express').Response} res - Confirmación de actualización.
+ * @returns {Promise<void>}
+ */
 const actualizarArticulo = async (req, res) => {
   const { id_articulo } = req.params;
   const { 

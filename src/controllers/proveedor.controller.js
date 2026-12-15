@@ -148,7 +148,14 @@ const desactivarProveedor = async (req, res) => {
     }
 };
 
-// Guardar compra y dar de alta artículos e inventario
+/**
+ * Registra una orden de compra a proveedor, da de alta sus artículos asociados en catálogo
+ * e incrementa el stock correspondiente en `inventario_sucursal` de la sucursal destino.
+ *
+ * @param {import('express').Request} req - Petición con cabecera `compra`, arreglo `items` e `id_sucursal`.
+ * @param {import('express').Response} res - Confirmación con `id_compra` generado.
+ * @returns {Promise<void>}
+ */
 const guardarCompra = async (req, res) => {
     const { compra, items } = req.body;
     const sucursalDestino = req.body.id_sucursal || 'HL01';
@@ -249,7 +256,15 @@ const guardarVale = async (req, res) => {
     }
 };
 
-// Imprimir Lote de Etiquetas ZPL en la Impresora Zebra
+/**
+ * Genera un lote de código ZPL para etiquetas térmicas Zebra validando el límite máximo
+ * por lote y el nombre de la impresora contra inyección de comandos del sistema operativo,
+ * e intenta enviarlo al spooler local devolviendo siempre el ZPL para fallback en Browser Print.
+ *
+ * @param {import('express').Request} req - Petición con arreglo `items` y `nombreImpresora` opcional.
+ * @param {import('express').Response} res - Resultado del envío y cadena `zpl` generada.
+ * @returns {Promise<void>}
+ */
 const imprimirEtiquetas = async (req, res) => {
     const { items, nombreImpresora } = req.body;
 
@@ -268,9 +283,40 @@ const imprimirEtiquetas = async (req, res) => {
                     message: `El lote excede el máximo permitido de ${MAX_ETIQUETAS_LOTE} etiquetas.`
                 });
             }
+
+            // Enriquecer datos del producto desde BD si faltan campos del Lado B (nombre, marca, color, precio)
+            let itemCompleto = { ...item };
+            const faltaInfo = !itemCompleto.nombre || itemCompleto.precio_venta === undefined || !itemCompleto.marca || !itemCompleto.color;
+            const claveBusqueda = itemCompleto.codigo || itemCompleto.id_articulo;
+            if (faltaInfo && claveBusqueda) {
+                try {
+                    const [rows] = await pool.query(
+                        `SELECT a.codigo, a.nombre, a.precio_venta, det.marca, det.color
+                         FROM articulos a
+                         LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+                         WHERE a.codigo = ? OR a.id_articulo = ?
+                         LIMIT 1`,
+                        [claveBusqueda, claveBusqueda]
+                    );
+                    if (rows && rows.length > 0) {
+                        itemCompleto = {
+                            ...rows[0],
+                            ...itemCompleto,
+                            codigo: itemCompleto.codigo || rows[0].codigo,
+                            nombre: itemCompleto.nombre || rows[0].nombre,
+                            marca: itemCompleto.marca || rows[0].marca,
+                            color: itemCompleto.color || rows[0].color,
+                            precio_venta: itemCompleto.precio_venta ?? itemCompleto.precio ?? rows[0].precio_venta
+                        };
+                    }
+                } catch (lookupErr) {
+                    console.warn('[Proveedor] No se pudo enriquecer artículo para etiqueta Zebra:', lookupErr.message);
+                }
+            }
+
             totalEtiquetas += copias;
             for (let i = 0; i < copias; i++) {
-                zplCompleto += generarZPLEtiquetaOptica(item) + '\n';
+                zplCompleto += generarZPLEtiquetaOptica(itemCompleto) + '\n';
             }
         }
 

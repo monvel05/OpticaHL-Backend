@@ -1,8 +1,12 @@
-const pool = require("../config/db");
-const nodemailer = require("nodemailer");
-const PDFDocument = require("pdfkit");
-const correoService = require("../services/correo.service");
-const { resolverSucursalOperativa, resolverOperadorId } = require("../utils/securityHelpers");
+const pool = require('../config/db');
+const correoService = require('../services/correo.service');
+const {
+  obtenerDatosSucursal,
+  generarTicketOrdenTermico,
+  generarTicketVentaExpresTermico,
+  generarCorteCajaCartaPDF
+} = require('../services/impresion');
+const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
 
 /**
  * @function enviarReciboPago
@@ -141,8 +145,14 @@ const obtenerOrdenParaCobro = async (req, res) => {
 };
 
 /**
- * @function procesarPago
- * @description Procesa pagos (Ingresos de órdenes / Venta Exprés) y egresos (gastos de caja)
+ * Procesa los tres flujos financieros de caja:
+ * 1) Egresos / gastos operativos.
+ * 2) Ventas exprés de mostrador sin folio previo (con descuento transaccional de stock).
+ * 3) Pagos y abonos vinculados a una orden de cliente (con bloqueo `FOR UPDATE` y envío de recibo).
+ *
+ * @param {import('express').Request} req - Petición con tipo de movimiento, monto, método y datos de orden/artículos.
+ * @param {import('express').Response} res - Respuesta con el resumen del recibo generado.
+ * @returns {Promise<void>}
  */
 const procesarPago = async (req, res) => {
   const {
@@ -237,11 +247,14 @@ const procesarPago = async (req, res) => {
                 [cant, idArt, sucursalActual]
               );
 
+              const idArtLog = String(idArt).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+              const sucursalLog = String(sucursalActual || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+
               if (resultado.affectedRows === 0) {
-                console.warn(`⚠️ Sin registro de inventario en sucursal ${sucursalActual} para id_articulo ${idArt}`);
+                console.warn('[Caja] Sin registro de inventario en sucursal %s para id_articulo %s', sucursalLog, idArtLog);
               }
             } catch (errStock) {
-              console.error(`❌ Error descontando stock para id_articulo ${idArt}:`, errStock.message);
+              console.error('[Caja] Error descontando stock para id_articulo %s: %s', String(idArt).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32), errStock.message);
             }
           }
         }
@@ -372,7 +385,9 @@ const descargarTicketPDF = async (req, res) => {
 
   try {
     const [ordenes] = await pool.query(
-      `SELECT o.folio_orden, o.total, o.estatus, COALESCE(c.nombre_completo, 'Cliente General') AS nombre_completo, c.telefono 
+      `SELECT o.folio_orden, o.id_sucursal, o.fecha_emision, o.total, o.estatus,
+              COALESCE(c.nombre_completo, 'Cliente General') AS nombre_completo,
+              COALESCE(c.telefono, c.celular) AS telefono
        FROM orden o 
        LEFT JOIN clientes c ON o.id_cliente = c.id_cliente 
        WHERE TRIM(o.folio_orden) = ? AND o.folio_orden NOT LIKE 'RX-%'`,
@@ -408,70 +423,24 @@ const descargarTicketPDF = async (req, res) => {
       [folioReal]
     );
 
-    const doc = new PDFDocument({ margin: 15, size: [226, 600] });
+    const sucursal = await obtenerDatosSucursal(pool, orden.id_sucursal || req.user?.id_sucursal);
 
+    const folioArchivo = String(folioReal || 'orden').replace(/[^a-zA-Z0-9._-]/g, '_');
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename=Ticket_${folioReal}.pdf`);
+    res.setHeader("Content-Disposition", `inline; filename=Ticket_${folioArchivo}.pdf`);
 
-    doc.pipe(res);
-
-    doc.fontSize(12).text("ÓPTICA HL", { align: "center" });
-    doc.fontSize(8).text("Ticket de Ventas y Pagos", { align: "center" });
-    doc.text("-----------------------------------------", { align: "center" });
-
-    doc.fontSize(7);
-    doc.text(`Folio: ${folioReal}`);
-    doc.text(`Cliente: ${orden.nombre_completo}`);
-    doc.text(`Estado: ${orden.estatus}`);
-    doc.text(`Atendió: ${nombreAtendio}`); // 3. Se imprime aquí la persona logueada
-    doc.text(`Fecha Emisión: ${new Date().toLocaleDateString()}`);
-    doc.text("-----------------------------------------", { align: "center" });
-
-    doc.fontSize(8).text("DETALLE DE COMPRA:", { underline: true });
-    if (articulos && articulos.length > 0) {
-      articulos.forEach((item) => {
-        const cant = item.cantidad || 1;
-        const prod = item.producto_nombre || "Artículo";
-        const precio = item.subtotal || item.precio_unitario || 0;
-
-        doc.fontSize(7).text(
-          `${cant}x ${prod} - $${parseFloat(precio).toFixed(2)}`
-        );
-      });
-    } else {
-      doc.fontSize(7).text("Venta de Graduación / Servicio de Óptica");
-    }
-
-    doc.text("-----------------------------------------", { align: "center" });
-
-    let totalPagado = 0;
-    doc.fontSize(8).text("FORMAS DE PAGO APLICADAS:", { underline: true });
-
-    if (pagos && pagos.length > 0) {
-      pagos.forEach((pago) => {
-        const montoNum = parseFloat(pago.monto);
-        totalPagado += montoNum;
-        doc.fontSize(7).text(
-          `• ${pago.metodo_pago}: $${montoNum.toFixed(2)} (${new Date(pago.fecha_hora).toLocaleDateString()})`
-        );
-      });
-    } else {
-      doc.fontSize(7).text("Sin pagos registrados aún.");
-    }
-
-    const saldoPendiente = Math.max(0, parseFloat(orden.total) - totalPagado);
-
-    doc.text("-----------------------------------------", { align: "center" });
-
-    doc.fontSize(8);
-    doc.text(`TOTAL GENERAL: $${parseFloat(orden.total).toFixed(2)}`);
-    doc.text(`TOTAL PAGADO:  $${totalPagado.toFixed(2)}`);
-    doc.text(`SALDO PENDIENTE: $${saldoPendiente.toFixed(2)}`);
-
-    doc.text("-----------------------------------------", { align: "center" });
-    doc.fontSize(7).text("¡Gracias por su compra!", { align: "center" });
-
-    doc.end();
+    generarTicketOrdenTermico(res, {
+      folio: folioReal,
+      fechaEmision: orden.fecha_emision || new Date(),
+      estatus: orden.estatus,
+      clienteNombre: orden.nombre_completo,
+      clienteTelefono: orden.telefono,
+      operadorNombre: nombreAtendio,
+      sucursal,
+      articulos,
+      pagos,
+      totalOrden: orden.total
+    });
   } catch (error) {
     console.error("Error al generar PDF:", error);
     res.status(500).json({ mensaje: "Error generando el ticket en PDF" });
@@ -578,77 +547,22 @@ const descargarTicketCortePDF = async (req, res) => {
       WHERE DATE(fecha_hora) = CURDATE() AND (corte_realizado = 0 OR corte_realizado IS NULL)
     `);
 
-    const doc = new PDFDocument({ margin: 40, size: "LETTER" });
+    const sucursal = await obtenerDatosSucursal(pool, req.query.id_sucursal || req.user?.id_sucursal);
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename=Corte_Caja_${new Date().toISOString().split("T")[0]}.pdf`);
 
-    doc.pipe(res);
-
-    doc.fillColor("#2c3e50").fontSize(22).text("ÓPTICA HL", { align: "center" });
-    doc.fontSize(14).text("REPORTE OFICIAL DE CORTE DE CAJA", { align: "center" });
-    doc.fillColor("#7f8c8d").fontSize(9).text(`Fecha: ${new Date().toLocaleDateString()}  |  Hora: ${new Date().toLocaleTimeString()}`, { align: "center" });
-    doc.fillColor("#2c3e50").fontSize(10).text(`Realizado por: ${operador || req.user?.nombre || req.usuario?.nombre || 'Cajero de Turno'}`, { align: "center" });
-    doc.moveDown(1.5);
-
-    doc.moveTo(40, doc.y).lineTo(572, doc.y).strokeColor("#34495e").lineWidth(1.5).stroke();
-    doc.moveDown(1.5);
-
-    doc.fillColor("#2c3e50").fontSize(12).text("RESUMEN DE CAJA", { underline: true });
-    doc.moveDown(0.8);
-
-    doc.fontSize(10).fillColor("#2c3e50");
-    doc.text(`(+) Efectivo en Caja:       $${efectivo.toFixed(2)}`);
-    doc.text(`(+) Pagos con Tarjeta:    $${tarjeta.toFixed(2)}`);
-    doc.text(`(+) Transferencias:       $${transferencia.toFixed(2)}`);
-    doc.text(`(-) Egresos / Retiros:    $${totalEgresos.toFixed(2)}`);
-    doc.moveDown(0.5);
-
-    doc.fillColor("#27ae60").fontSize(13).text(`TOTAL NETO EN CAJA: $${saldoNeto.toFixed(2)}`);
-    doc.moveDown(1.5);
-
-    doc.moveTo(40, doc.y).lineTo(572, doc.y).strokeColor("#bdc3c7").lineWidth(1).stroke();
-    doc.moveDown(1.5);
-
-    doc.fillColor("#2c3e50").fontSize(12).text("DETALLE DE MOVIMIENTOS DEL DÍA");
-    doc.moveDown(1);
-
-    if (movimientos.length > 0) {
-      let y = doc.y;
-
-      doc.fillColor("#34495e").fontSize(9);
-      doc.text("HORA", 40, y, { width: 70 });
-      doc.text("TIPO", 110, y, { width: 80 });
-      doc.text("FOLIO / ORDEN", 190, y, { width: 170 });
-      doc.text("MÉTODO", 360, y, { width: 100 });
-      doc.text("MONTO", 460, y, { width: 110, align: "right" });
-
-      y += 18;
-      doc.moveTo(40, y).lineTo(572, y).strokeColor("#bdc3c7").lineWidth(0.5).stroke();
-      y += 8;
-
-      doc.fillColor("#2c3e50").fontSize(9);
-      movimientos.forEach((mov) => {
-        const hora = new Date(mov.fecha_hora).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-        doc.text(hora, 40, y, { width: 70 });
-        doc.text(mov.tipo_movimiento, 110, y, { width: 80 });
-        doc.text(mov.folio_orden || mov.concepto || 'GASTO GENERAL', 190, y, { width: 170 });
-        doc.text(mov.metodo_pago, 360, y, { width: 100 });
-        doc.text(`$${parseFloat(mov.monto).toFixed(2)}`, 460, y, { width: 110, align: "right" });
-
-        y += 20;
-
-        if (y > 720) {
-          doc.addPage();
-          y = 50;
-        }
-      });
-    } else {
-      doc.fontSize(9).fillColor("#7f8c8d").text("No se registraron movimientos en este corte.");
-    }
-
-    doc.end();
+    generarCorteCajaCartaPDF(res, {
+      operadorNombre: operador || req.user?.nombre || req.usuario?.nombre || 'Cajero de Turno',
+      sucursal,
+      efectivo,
+      tarjeta,
+      transferencia,
+      totalEgresos,
+      saldoNeto,
+      movimientos,
+      fechaEmision: new Date()
+    });
   } catch (error) {
     console.error("Error generando PDF de corte de caja:", error);
     res.status(500).json({ mensaje: "Error al generar el PDF de corte de caja" });
@@ -657,58 +571,32 @@ const descargarTicketCortePDF = async (req, res) => {
 
 /**
  * @function descargarTicketVentaExpresPDF
- * @description Genera un ticket en PDF para Ventas Exprés / Cobro Rápido de mostrador
+ * @description Genera un ticket térmico de 80 mm para Ventas Exprés / Cobro Rápido
  */
 const descargarTicketVentaExpresPDF = async (req, res) => {
-  const { concepto, monto, metodo_pago, fecha, operador } = req.query;
+  const { concepto, monto, metodo_pago, fecha, operador, id_sucursal } = req.query;
 
-  const montoNum = parseFloat(monto || 0);
-  const fechaEmision = fecha ? new Date(fecha).toLocaleString() : new Date().toLocaleString();
-
-  const nombreAtendio = 
-    operador || 
-    req.user?.nombre || 
-    req.user?.nombre_completo || 
-    req.usuario?.nombre || 
+  const nombreAtendio =
+    operador ||
+    req.user?.nombre ||
+    req.user?.nombre_completo ||
+    req.usuario?.nombre ||
     'Cajero';
 
   try {
-    const doc = new PDFDocument({ margin: 15, size: [226, 450] });
+    const sucursal = await obtenerDatosSucursal(pool, id_sucursal || req.user?.id_sucursal);
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename=Ticket_Venta_Expres.pdf`);
 
-    doc.pipe(res);
-
-    doc.fontSize(12).text("ÓPTICA HL", { align: "center" });
-    doc.fontSize(8).text("Ticket de Venta Mostrador", { align: "center" });
-    doc.fontSize(7).text("Sucursal: HL01 - Cosío Norte 214", { align: "center" });
-    doc.text("-----------------------------------------", { align: "center" });
-
-    doc.fontSize(7);
-    doc.text(`Tipo: VENTA EXPRÉS`);
-    doc.text(`Fecha/Hora: ${fechaEmision}`);
-    doc.text(`Atendió: ${nombreAtendio}`);
-    doc.text("-----------------------------------------", { align: "center" });
-
-    doc.fontSize(8).text("DETALLE DE COMPRA:", { underline: true });
-    doc.fontSize(7).text(`1x ${concepto || 'Artículo de Mostrador'}`);
-    doc.text(`   Monto: $${montoNum.toFixed(2)}`);
-
-    doc.text("-----------------------------------------", { align: "center" });
-
-    doc.fontSize(8).text("PAGO:", { underline: true });
-    doc.fontSize(7).text(`Forma de Pago: ${(metodo_pago || 'EFECTIVO').toUpperCase()}`);
-    doc.text("-----------------------------------------", { align: "center" });
-
-    doc.fontSize(9);
-    doc.text(`TOTAL PAGADO: $${montoNum.toFixed(2)}`, { align: "right" });
-
-    doc.text("-----------------------------------------", { align: "center" });
-    doc.fontSize(7).text("¡Gracias por su compra!", { align: "center" });
-    doc.text("Conserve este ticket para cualquier aclaración.", { align: "center" });
-
-    doc.end();
+    generarTicketVentaExpresTermico(res, {
+      concepto,
+      monto: parseFloat(monto || 0),
+      metodoPago: metodo_pago || 'EFECTIVO',
+      fechaEmision: fecha || new Date(),
+      operadorNombre: nombreAtendio,
+      sucursal
+    });
   } catch (error) {
     console.error("Error al generar PDF de venta exprés:", error);
     res.status(500).json({ mensaje: "Error al generar el ticket" });
