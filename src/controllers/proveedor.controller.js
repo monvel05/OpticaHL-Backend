@@ -275,6 +275,7 @@ const imprimirEtiquetas = async (req, res) => {
 
         let zplCompleto = '';
         let totalEtiquetas = 0;
+        const itemsEnriquecidos = [];
         for (const item of items) {
             const copias = Math.min(Math.max(parseInt(item.cantidad, 10) || 1, 1), MAX_ETIQUETAS_LOTE);
             if (totalEtiquetas + copias > MAX_ETIQUETAS_LOTE) {
@@ -314,6 +315,7 @@ const imprimirEtiquetas = async (req, res) => {
                 }
             }
 
+            itemsEnriquecidos.push({ ...itemCompleto, cantidad: copias });
             totalEtiquetas += copias;
             for (let i = 0; i < copias; i++) {
                 zplCompleto += generarZPLEtiquetaOptica(itemCompleto) + '\n';
@@ -337,6 +339,7 @@ const imprimirEtiquetas = async (req, res) => {
                     success: true, 
                     message: 'Etiquetas ZPL generadas con éxito (Modo emulador/Browser Print)',
                     zpl: zplCompleto,
+                    items: itemsEnriquecidos,
                     spoolerWarning: true
                 });
             }
@@ -344,7 +347,8 @@ const imprimirEtiquetas = async (req, res) => {
             res.status(200).json({ 
                 success: true, 
                 message: 'Etiquetas enviadas a la impresora Zebra con éxito',
-                zpl: zplCompleto
+                zpl: zplCompleto,
+                items: itemsEnriquecidos
             });
         });
 
