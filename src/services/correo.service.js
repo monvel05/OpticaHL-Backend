@@ -163,7 +163,7 @@ exports.enviarFactura = async (emailDestino, nombreCliente, folioFiscal, linkPdf
     await transporter.sendMail(mailOptions);
     return true;
   } catch (error) {
-    console.warn(`[Correo Service Error] No se pudo enviar factura a ${emailDestino}: ${error.message}`);
+    console.warn('[Correo Service Error] No se pudo enviar la factura por correo:', error.message);
     return false;
   }
 };

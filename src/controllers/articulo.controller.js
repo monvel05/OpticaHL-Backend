@@ -137,7 +137,7 @@ const crearArticulo = async (req, res) => {
 
       for (const sucId of sucursalesProcesar) {
         if (validSucIds && !validSucIds.has(String(sucId))) {
-          console.warn(`Omitiendo sucursal no registrada en BD: ${sucId}`);
+          console.warn('[Articulo] Omitiendo sucursal no registrada en BD al inicializar inventario.');
           continue;
         }
 
