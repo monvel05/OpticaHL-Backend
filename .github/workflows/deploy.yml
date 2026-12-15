@@ -58,10 +58,15 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           timeout: 40s
           command_timeout: 3m
+          script_stop: true
           script: |
+            set -e
             cd /home/ubuntu/opticahl-backend
-            git pull origin main
-            PUPPETEER_SKIP_DOWNLOAD=true npm install --omit=dev
+            git fetch origin main
+            git reset --hard origin/main
+            echo "Commit desplegado en EC2:"
+            git log -1 --oneline
+            PUPPETEER_SKIP_DOWNLOAD=true npm ci --omit=dev
             node src/config/migration.js || echo "Migración completada o con advertencias"
             pm2 restart optica-backend --update-env
             pm2 save
