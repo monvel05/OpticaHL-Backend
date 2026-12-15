@@ -5,6 +5,7 @@ const {
     resolverOperadorId,
     sanitizarPaginacion
 } = require('../utils/securityHelpers');
+const { obtenerDatosSucursal, generarRecetaMedicaPDF } = require('../services/impresion');
 
 // Alta de Cliente
 const crearCliente = async (req, res) => {
@@ -54,18 +55,35 @@ const obtenerHistorial = async (req, res) => {
     const clienteId = req.params.id;
 
     try {
-        // 1. Consulta de Graduaciones / Historial Clínico
-        const queryClinico = `
-            SELECT 
-                o.folio_orden AS folio, 
-                o.fecha_emision,
-                g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion,
-                g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion,
-                g.distancia_pupilar, g.observaciones
-            FROM orden o
-            JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
-            WHERE o.id_cliente = ?
-            ORDER BY o.fecha_emision DESC`;
+        // 1. Consulta de Graduaciones / Historial Clínico (incluyendo Prisma)
+        let clinico;
+        try {
+            const queryClinico = `
+                SELECT 
+                    o.folio_orden AS folio, 
+                    o.fecha_emision,
+                    g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion, g.od_prisma,
+                    g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion, g.oi_prisma,
+                    g.distancia_pupilar, g.observaciones
+                FROM orden o
+                JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
+                WHERE o.id_cliente = ?
+                ORDER BY o.fecha_emision DESC`;
+            [clinico] = await pool.query(queryClinico, [clienteId]);
+        } catch {
+            const queryClinicoLegacy = `
+                SELECT 
+                    o.folio_orden AS folio, 
+                    o.fecha_emision,
+                    g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion,
+                    g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion,
+                    g.distancia_pupilar, g.observaciones
+                FROM orden o
+                JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
+                WHERE o.id_cliente = ?
+                ORDER BY o.fecha_emision DESC`;
+            [clinico] = await pool.query(queryClinicoLegacy, [clienteId]);
+        }
 
         // 2. Consulta de Compras Reales / Materiales
         const queryMateriales = `
@@ -86,7 +104,6 @@ const obtenerHistorial = async (req, res) => {
             GROUP BY o.folio_orden, o.fecha_emision, o.total
             ORDER BY o.fecha_emision DESC`;
 
-        const [clinico] = await pool.query(queryClinico, [clienteId]);
         const [materiales] = await pool.query(queryMateriales, [clienteId]);
 
         res.json({
@@ -165,8 +182,8 @@ const guardarNuevaRX = async (req, res) => {
     const id_operador = resolverOperadorId(req);
     
     const { 
-        od_esfera, od_cilindro, od_eje, od_adicion, 
-        oi_esfera, oi_cilindro, oi_eje, oi_adicion, 
+        od_esfera, od_cilindro, od_eje, od_adicion, od_prisma,
+        oi_esfera, oi_cilindro, oi_eje, oi_adicion, oi_prisma,
         distancia_pupilar, observaciones,
         id_sucursal
     } = req.body;
@@ -187,18 +204,31 @@ const guardarNuevaRX = async (req, res) => {
         `;
         await connection.query(queryOrden, [folio_orden, sucursalActiva, clienteId, id_operador]);
 
-        const queryGraduacion = `
-            INSERT INTO graduacion_orden 
-            (folio_orden, od_esfera, od_cilindro, od_eje, od_adicion, oi_esfera, oi_cilindro, oi_eje, oi_adicion, distancia_pupilar, observaciones) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `;
-        
-        await connection.query(queryGraduacion, [
-            folio_orden, 
-            od_esfera, od_cilindro, od_eje, od_adicion, 
-            oi_esfera, oi_cilindro, oi_eje, oi_adicion, 
-            distancia_pupilar, observaciones
-        ]);
+        try {
+            const queryGraduacion = `
+                INSERT INTO graduacion_orden 
+                (folio_orden, od_esfera, od_cilindro, od_eje, od_adicion, od_prisma, oi_esfera, oi_cilindro, oi_eje, oi_adicion, oi_prisma, distancia_pupilar, observaciones) 
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `;
+            await connection.query(queryGraduacion, [
+                folio_orden, 
+                od_esfera, od_cilindro, od_eje, od_adicion, od_prisma || null,
+                oi_esfera, oi_cilindro, oi_eje, oi_adicion, oi_prisma || null,
+                distancia_pupilar, observaciones
+            ]);
+        } catch {
+            const queryGraduacionLegacy = `
+                INSERT INTO graduacion_orden 
+                (folio_orden, od_esfera, od_cilindro, od_eje, od_adicion, oi_esfera, oi_cilindro, oi_eje, oi_adicion, distancia_pupilar, observaciones) 
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `;
+            await connection.query(queryGraduacionLegacy, [
+                folio_orden, 
+                od_esfera, od_cilindro, od_eje, od_adicion, 
+                oi_esfera, oi_cilindro, oi_eje, oi_adicion, 
+                distancia_pupilar, observaciones
+            ]);
+        }
 
         await connection.commit();
 
@@ -224,25 +254,39 @@ const guardarNuevaRX = async (req, res) => {
 const actualizarRX = async (req, res) => {
     const { folio } = req.params; 
     const { 
-        od_esfera, od_cilindro, od_eje, od_adicion, 
-        oi_esfera, oi_cilindro, oi_eje, oi_adicion, 
+        od_esfera, od_cilindro, od_eje, od_adicion, od_prisma,
+        oi_esfera, oi_cilindro, oi_eje, oi_adicion, oi_prisma,
         distancia_pupilar, observaciones 
     } = req.body;
 
     try {
-        const query = `
-            UPDATE graduacion_orden 
-            SET od_esfera = ?, od_cilindro = ?, od_eje = ?, od_adicion = ?, 
-                oi_esfera = ?, oi_cilindro = ?, oi_eje = ?, oi_adicion = ?, 
-                distancia_pupilar = ?, observaciones = ?
-            WHERE folio_orden = ?
-        `;
-        
-        await pool.query(query, [
-            od_esfera, od_cilindro, od_eje, od_adicion, 
-            oi_esfera, oi_cilindro, oi_eje, oi_adicion, 
-            distancia_pupilar, observaciones, folio
-        ]);
+        try {
+            const query = `
+                UPDATE graduacion_orden 
+                SET od_esfera = ?, od_cilindro = ?, od_eje = ?, od_adicion = ?, od_prisma = ?,
+                    oi_esfera = ?, oi_cilindro = ?, oi_eje = ?, oi_adicion = ?, oi_prisma = ?,
+                    distancia_pupilar = ?, observaciones = ?
+                WHERE folio_orden = ?
+            `;
+            await pool.query(query, [
+                od_esfera, od_cilindro, od_eje, od_adicion, od_prisma || null,
+                oi_esfera, oi_cilindro, oi_eje, oi_adicion, oi_prisma || null,
+                distancia_pupilar, observaciones, folio
+            ]);
+        } catch {
+            const queryLegacy = `
+                UPDATE graduacion_orden 
+                SET od_esfera = ?, od_cilindro = ?, od_eje = ?, od_adicion = ?, 
+                    oi_esfera = ?, oi_cilindro = ?, oi_eje = ?, oi_adicion = ?, 
+                    distancia_pupilar = ?, observaciones = ?
+                WHERE folio_orden = ?
+            `;
+            await pool.query(queryLegacy, [
+                od_esfera, od_cilindro, od_eje, od_adicion, 
+                oi_esfera, oi_cilindro, oi_eje, oi_adicion, 
+                distancia_pupilar, observaciones, folio
+            ]);
+        }
 
         res.json({ success: true, message: "Historial clínico actualizado correctamente." });
     } catch (error) {
@@ -256,18 +300,34 @@ const obtenerUltimaRX = async (req, res) => {
     const clienteId = req.params.id;
 
     try {
-        const query = `
-            SELECT 
-                g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion,
-                g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion,
-                g.distancia_pupilar, g.observaciones
-            FROM orden o
-            JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
-            WHERE o.id_cliente = ?
-            ORDER BY o.fecha_emision DESC
-            LIMIT 1`;
-
-        const [resultado] = await pool.query(query, [clienteId]);
+        let resultado;
+        try {
+            const query = `
+                SELECT 
+                    o.folio_orden AS folio,
+                    g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion, g.od_prisma,
+                    g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion, g.oi_prisma,
+                    g.distancia_pupilar, g.observaciones
+                FROM orden o
+                JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
+                WHERE o.id_cliente = ?
+                ORDER BY o.fecha_emision DESC
+                LIMIT 1`;
+            [resultado] = await pool.query(query, [clienteId]);
+        } catch {
+            const queryLegacy = `
+                SELECT 
+                    o.folio_orden AS folio,
+                    g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion,
+                    g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion,
+                    g.distancia_pupilar, g.observaciones
+                FROM orden o
+                JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
+                WHERE o.id_cliente = ?
+                ORDER BY o.fecha_emision DESC
+                LIMIT 1`;
+            [resultado] = await pool.query(queryLegacy, [clienteId]);
+        }
         
         if (resultado.length === 0) {
             return res.status(404).json({ success: false, message: "Este paciente no tiene recetas previas." });
@@ -277,6 +337,114 @@ const obtenerUltimaRX = async (req, res) => {
     } catch (error) {
         console.error("Error al obtener la última RX:", error);
         res.status(500).json({ error: "Error interno del servidor" });
+    }
+};
+
+/**
+ * Genera el PDF de la Receta Médica Optométrica (Media Carta Horizontal) para un folio RX.
+ * Acceso restringido exclusivamente al rol OPTOMETRISTA en rutas.
+ *
+ * @param {import('express').Request} req - Petición con `params.folio`.
+ * @param {import('express').Response} res - Flujo binario `application/pdf`.
+ */
+const descargarRecetaPDF = async (req, res) => {
+    const folioLimpio = req.params.folio ? String(req.params.folio).trim() : '';
+
+    if (!folioLimpio) {
+        return res.status(400).json({ success: false, message: 'El folio de receta es requerido.' });
+    }
+
+    try {
+        let filas;
+        try {
+            [filas] = await pool.query(
+                `SELECT
+                    o.folio_orden AS folio,
+                    o.fecha_emision,
+                    o.id_sucursal,
+                    o.id_cliente,
+                    o.id_operador,
+                    c.nombre_completo AS paciente_nombre,
+                    COALESCE(c.telefono, c.celular) AS paciente_telefono,
+                    op.nombre_completo AS optometrista_nombre,
+                    op.cedula_profesional AS optometrista_cedula,
+                    g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion, g.od_prisma,
+                    g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion, g.oi_prisma,
+                    g.distancia_pupilar, g.observaciones
+                 FROM orden o
+                 JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
+                 LEFT JOIN clientes c ON o.id_cliente = c.id_cliente
+                 LEFT JOIN operadores op ON o.id_operador = op.id_operador
+                 WHERE TRIM(o.folio_orden) = ?
+                 LIMIT 1`,
+                [folioLimpio]
+            );
+        } catch {
+            [filas] = await pool.query(
+                `SELECT
+                    o.folio_orden AS folio,
+                    o.fecha_emision,
+                    o.id_sucursal,
+                    o.id_cliente,
+                    o.id_operador,
+                    c.nombre_completo AS paciente_nombre,
+                    COALESCE(c.telefono, c.celular) AS paciente_telefono,
+                    op.nombre_completo AS optometrista_nombre,
+                    g.od_esfera, g.od_cilindro, g.od_eje, g.od_adicion,
+                    g.oi_esfera, g.oi_cilindro, g.oi_eje, g.oi_adicion,
+                    g.distancia_pupilar, g.observaciones
+                 FROM orden o
+                 JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
+                 LEFT JOIN clientes c ON o.id_cliente = c.id_cliente
+                 LEFT JOIN operadores op ON o.id_operador = op.id_operador
+                 WHERE TRIM(o.folio_orden) = ?
+                 LIMIT 1`,
+                [folioLimpio]
+            );
+        }
+
+        if (!filas || filas.length === 0) {
+            return res.status(404).json({ success: false, message: 'Receta optométrica no encontrada.' });
+        }
+
+        const rx = filas[0];
+        const sucursal = await obtenerDatosSucursal(pool, rx.id_sucursal || req.user?.id_sucursal);
+        const optometristaNombre =
+            rx.optometrista_nombre ||
+            req.user?.nombre_completo ||
+            req.user?.nombre ||
+            'Optometrista';
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename=Receta_${rx.folio}.pdf`);
+
+        generarRecetaMedicaPDF(res, {
+            folio: rx.folio,
+            fechaEmision: rx.fecha_emision,
+            pacienteId: rx.id_cliente,
+            pacienteNombre: rx.paciente_nombre,
+            pacienteTelefono: rx.paciente_telefono,
+            optometristaNombre,
+            optometristaCedula: rx.optometrista_cedula || null,
+            sucursal,
+            graduacion: {
+                od_esfera: rx.od_esfera,
+                od_cilindro: rx.od_cilindro,
+                od_eje: rx.od_eje,
+                od_adicion: rx.od_adicion,
+                od_prisma: rx.od_prisma,
+                oi_esfera: rx.oi_esfera,
+                oi_cilindro: rx.oi_cilindro,
+                oi_eje: rx.oi_eje,
+                oi_adicion: rx.oi_adicion,
+                oi_prisma: rx.oi_prisma,
+                distancia_pupilar: rx.distancia_pupilar,
+                observaciones: rx.observaciones
+            }
+        });
+    } catch (error) {
+        console.error('Error al generar PDF de receta médica:', error);
+        res.status(500).json({ success: false, message: 'Error al generar el PDF de la receta optométrica.' });
     }
 };
 
@@ -347,6 +515,7 @@ module.exports = {
     guardarNuevaRX, 
     actualizarRX, 
     obtenerUltimaRX,
+    descargarRecetaPDF,
     actualizarCliente,
     eliminarCliente
 };

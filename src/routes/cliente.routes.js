@@ -14,6 +14,9 @@ router.use(verifyToken);
 // Búsqueda en tiempo real (Buscador del Mostrador y Gabinete)
 router.get('/buscar', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJER@', 'FACTURADOR@', 'Optometrista', 'OPTOMETRISTA']), clienteController.buscarClientes);
 
+// Impresión / Reimpresión de Receta Médica Optométrica (restringido exclusivamente a OPTOMETRISTA)
+router.get('/rx/:folio/pdf', checkRole(['OPTOMETRISTA', 'Optometrista']), clienteController.descargarRecetaPDF);
+
 // Obtener historial clínico del paciente
 router.get('/:id/historial', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'Optometrista', 'OPTOMETRISTA']), clienteController.obtenerHistorial);
 

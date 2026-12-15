@@ -1,7 +1,7 @@
 // src/controllers/orden.controller.js
 const pool = require('../config/db');
-const PDFDocument = require('pdfkit');
 const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
+const { obtenerDatosSucursal, generarOrdenTresTalonesPDF } = require('../services/impresion');
 
 /**
  * Crea una orden de venta de forma transaccional, registra su detalle de productos
@@ -12,7 +12,7 @@ const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/secu
  * @returns {Promise<void>}
  */
 const crearOrden = async (req, res) => {
-  const { id_cliente, id_sucursal, total } = req.body;
+  const { id_cliente, id_sucursal, total, folio_rx, notas, fecha_entrega_estimada } = req.body;
   const id_operador = resolverOperadorId(req);
   const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
 
@@ -55,11 +55,29 @@ const crearOrden = async (req, res) => {
 
     const folio_orden = `ORD-${sucursalSegura}-${Date.now()}`;
 
-    await connection.query(
-      `INSERT INTO orden (folio_orden, id_sucursal, fecha_emision, id_cliente, id_operador, total, estatus) 
-       VALUES (?, ?, NOW(), ?, ?, ?, 'PENDIENTE')`,
-      [folio_orden, sucursalSegura, safeIdCliente, id_operador, totalNum]
-    );
+    try {
+      await connection.query(
+        `INSERT INTO orden (folio_orden, id_sucursal, fecha_emision, id_cliente, id_operador, total, estatus, folio_rx, notas, fecha_entrega_estimada) 
+         VALUES (?, ?, NOW(), ?, ?, ?, 'PENDIENTE', ?, ?, ?)`,
+        [
+          folio_orden,
+          sucursalSegura,
+          safeIdCliente,
+          id_operador,
+          totalNum,
+          folio_rx ? String(folio_rx).trim() : null,
+          notas ? String(notas).trim() : null,
+          fecha_entrega_estimada ? String(fecha_entrega_estimada).trim() : null
+        ]
+      );
+    } catch (insertErr) {
+      // Respaldo compatible si la tabla aún no ha ejecutado la migración de columnas opcionales
+      await connection.query(
+        `INSERT INTO orden (folio_orden, id_sucursal, fecha_emision, id_cliente, id_operador, total, estatus) 
+         VALUES (?, ?, NOW(), ?, ?, ?, 'PENDIENTE')`,
+        [folio_orden, sucursalSegura, safeIdCliente, id_operador, totalNum]
+      );
+    }
 
     for (let item of listaArticulos) {
       const idArticulo = item.id_articulo || item.id || item.codigo;
@@ -337,15 +355,30 @@ const generarPDFNotaVenta = async (req, res) => {
   const folioReal = paramFolio ? String(paramFolio).trim() : '';
 
   try {
-    // 1. Obtener los datos principales de la orden
-    const [ordenes] = await pool.query(
-      `SELECT o.folio_orden, o.fecha_emision, o.total, o.id_operador,
-              COALESCE(c.nombre_completo, 'Cliente General') AS cliente_nombre
-       FROM orden o
-       LEFT JOIN clientes c ON o.id_cliente = c.id_cliente
-       WHERE TRIM(o.folio_orden) = ?`,
-      [folioReal]
-    );
+    // 1. Obtener los datos principales de la orden (incluyendo columnas opcionales si existen)
+    let ordenes;
+    try {
+      [ordenes] = await pool.query(
+        `SELECT o.folio_orden, o.id_sucursal, o.fecha_emision, o.total, o.id_operador, o.id_cliente,
+                o.folio_rx, o.notas, o.fecha_entrega_estimada,
+                COALESCE(c.nombre_completo, 'Cliente General') AS cliente_nombre,
+                COALESCE(c.telefono, c.celular) AS cliente_telefono
+         FROM orden o
+         LEFT JOIN clientes c ON o.id_cliente = c.id_cliente
+         WHERE TRIM(o.folio_orden) = ?`,
+        [folioReal]
+      );
+    } catch {
+      [ordenes] = await pool.query(
+        `SELECT o.folio_orden, o.id_sucursal, o.fecha_emision, o.total, o.id_operador, o.id_cliente,
+                COALESCE(c.nombre_completo, 'Cliente General') AS cliente_nombre,
+                COALESCE(c.telefono, c.celular) AS cliente_telefono
+         FROM orden o
+         LEFT JOIN clientes c ON o.id_cliente = c.id_cliente
+         WHERE TRIM(o.folio_orden) = ?`,
+        [folioReal]
+      );
+    }
 
     if (ordenes.length === 0) {
       return res.status(404).json({ exito: false, mensaje: 'Orden no encontrada.' });
@@ -353,19 +386,16 @@ const generarPDFNotaVenta = async (req, res) => {
 
     const orden = ordenes[0];
 
-    // 2. Determinar quién atendió (Consulta directa a la tabla 'operadores')
+    // 2. Determinar quién atendió
     let nombreAtendio = req.query.operador ? decodeURIComponent(req.query.operador).trim() : '';
 
     if (!nombreAtendio || nombreAtendio.toLowerCase() === 'mostrador' || nombreAtendio === 'undefined') {
       if (orden.id_operador) {
         try {
-          // Consulta exacta a la tabla operadores usando id_operador / id
-
           const [operadores] = await pool.query(
             `SELECT nombre_completo FROM operadores WHERE id_operador = ?`,
             [orden.id_operador]
           );
-
           if (operadores.length > 0 && operadores[0].nombre_completo) {
             nombreAtendio = operadores[0].nombre_completo;
           }
@@ -375,12 +405,11 @@ const generarPDFNotaVenta = async (req, res) => {
       }
     }
 
-    // Valor por defecto si no se encuentra registrado el id
     if (!nombreAtendio) {
-      nombreAtendio = 'Mostrador';
+      nombreAtendio = req.user?.nombre_completo || req.user?.nombre || 'Mostrador';
     }
 
-    // 3. Obtener los productos de la orden
+    // 3. Obtener los productos de la orden (se mostrarán sin precios unitarios en los 3 talones)
     const [articulos] = await pool.query(
       `SELECT dv.cantidad, dv.precio_unitario, (dv.cantidad * dv.precio_unitario) AS subtotal,
               COALESCE(a.nombre, 'Artículo de Óptica') AS producto_nombre
@@ -390,87 +419,101 @@ const generarPDFNotaVenta = async (req, res) => {
       [folioReal]
     );
 
-    // 4. Configurar el PDF (Tamaño ticket)
-    const doc = new PDFDocument({ margin: 15, size: [280, 470] });
+    // 4. Consultar anticipos/pagos registrados en caja para esta orden (opcional)
+    let anticipo = 0;
+    try {
+      const [pagosRows] = await pool.query(
+        `SELECT IFNULL(SUM(monto), 0) AS pagado
+         FROM movimientos_caja
+         WHERE TRIM(folio_orden) = ? AND UPPER(tipo_movimiento) = 'INGRESO'`,
+        [folioReal]
+      );
+      anticipo = Number(pagosRows?.[0]?.pagado || 0);
+    } catch {
+      anticipo = 0;
+    }
+
+    // 5. Consultar examen de la vista (graduación) si existe vinculado a la orden o al paciente
+    let graduacion = null;
+    const incluirExamen = req.query.sin_rx !== 'true';
+    if (incluirExamen) {
+      const folioRxObjetivo = req.query.folio_rx ? String(req.query.folio_rx).trim() : orden.folio_rx;
+      const consultarGradPorFolio = async (folioTarget) => {
+        try {
+          const [rows] = await pool.query(
+            `SELECT od_esfera, od_cilindro, od_eje, od_adicion, od_prisma,
+                    oi_esfera, oi_cilindro, oi_eje, oi_adicion, oi_prisma,
+                    distancia_pupilar, observaciones
+             FROM graduacion_orden WHERE TRIM(folio_orden) = ? LIMIT 1`,
+            [folioTarget]
+          );
+          return rows?.[0] || null;
+        } catch {
+          const [rows] = await pool.query(
+            `SELECT od_esfera, od_cilindro, od_eje, od_adicion,
+                    oi_esfera, oi_cilindro, oi_eje, oi_adicion,
+                    distancia_pupilar, observaciones
+             FROM graduacion_orden WHERE TRIM(folio_orden) = ? LIMIT 1`,
+            [folioTarget]
+          );
+          return rows?.[0] || null;
+        }
+      };
+
+      if (folioRxObjetivo) {
+        graduacion = await consultarGradPorFolio(folioRxObjetivo).catch(() => null);
+      } else if (orden.id_cliente) {
+        try {
+          const [ultRx] = await pool.query(
+            `SELECT o.folio_orden
+             FROM orden o
+             JOIN graduacion_orden g ON o.folio_orden = g.folio_orden
+             WHERE o.id_cliente = ?
+             ORDER BY o.fecha_emision DESC
+             LIMIT 1`,
+            [orden.id_cliente]
+          );
+          if (ultRx && ultRx.length > 0) {
+            graduacion = await consultarGradPorFolio(ultRx[0].folio_orden).catch(() => null);
+          }
+        } catch {
+          graduacion = null;
+        }
+      }
+    }
+
+    const sucursal = await obtenerDatosSucursal(pool, orden.id_sucursal || req.user?.id_sucursal);
+    const notasFinales =
+      (req.query.notas ? decodeURIComponent(req.query.notas).trim() : '') ||
+      orden.notas ||
+      graduacion?.observaciones ||
+      '';
+    const entregaFinal =
+      (req.query.entrega ? decodeURIComponent(req.query.entrega).trim() : '') ||
+      orden.fecha_entrega_estimada ||
+      '';
 
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename=Nota_Venta_${folioReal}.pdf`);
+    res.setHeader("Content-Disposition", `inline; filename=Orden_${folioReal}.pdf`);
 
-    doc.pipe(res);
-
-    // Encabezado principal
-    doc.fontSize(16).font("Helvetica-Bold").text("ÓPTICA HL", { align: "center" });
-    doc.moveDown(0.2);
-    doc.fontSize(9).font("Helvetica").text("Nota de Venta / Orden de Trabajo", { align: "center" });
-
-    // Folio y Fecha
-    doc.moveDown(0.2);
-    doc.fontSize(9).font("Helvetica-Bold").text(`Folio: ${orden.folio_orden}`, { align: "center" });
-
-    const fechaObj = new Date(orden.fecha_emision);
-    const fechaFormateada = `${fechaObj.getDate()}/${fechaObj.getMonth() + 1}/${fechaObj.getFullYear()}`;
-    doc.fontSize(8).font("Helvetica").text(`Fecha: ${fechaFormateada}`, { align: "center" });
-
-    doc.moveDown(0.8);
-
-    // Datos del Cliente y Operador
-    doc.fontSize(8.5).font("Helvetica").text(`Cliente: ${orden.cliente_nombre}`);
-    doc.moveDown(0.2);
-    doc.fontSize(8.5).font("Helvetica").text(`Atendió: ${nombreAtendio}`);
-    doc.moveDown(0.6);
-
-    // --- TABLA ESTILIZADA ---
-    const startX = 15;
-    const tableWidth = 250;
-    const headerHeight = 18;
-    const rowHeight = 20;
-    let currentY = doc.y;
-
-    // 1. Cabecera Verde
-    doc.rect(startX, currentY, tableWidth, headerHeight).fill("#008020");
-
-    doc.fillColor("#FFFFFF").fontSize(8.5).font("Helvetica-Bold");
-    doc.text("Producto", startX + 8, currentY + 4, { width: 130 });
-    doc.text("Cant.", startX + 140, currentY + 4, { width: 40, align: "center" });
-    doc.text("Total", startX + 185, currentY + 4, { width: 55, align: "right" });
-
-    currentY += headerHeight;
-
-    // 2. Filas de Productos
-    let totalCalculado = 0;
-
-    articulos.forEach((item, index) => {
-      const cant = item.cantidad || 1;
-      const prod = item.producto_nombre;
-      const subtotal = parseFloat(item.subtotal || 0);
-      totalCalculado += subtotal;
-
-      const rowBgColor = index % 2 === 0 ? "#F8F8F8" : "#FFFFFF";
-      doc.rect(startX, currentY, tableWidth, rowHeight).fill(rowBgColor);
-
-      doc.fillColor("#444444").fontSize(8).font("Helvetica");
-      doc.text(prod, startX + 8, currentY + 5, { width: 130, height: 12, ellipsis: true });
-      doc.text(cant.toString(), startX + 140, currentY + 5, { width: 40, align: "center" });
-      doc.text(`$${subtotal.toFixed(2)}`, startX + 185, currentY + 5, { width: 55, align: "right" });
-
-      currentY += rowHeight;
+    generarOrdenTresTalonesPDF(res, {
+      tipo: 'ORDEN',
+      folio: orden.folio_orden,
+      fechaEmision: orden.fecha_emision,
+      pacienteNombre: orden.cliente_nombre,
+      pacienteTelefono: orden.cliente_telefono,
+      operadorNombre: nombreAtendio,
+      sucursal,
+      graduacion,
+      items: articulos,
+      notas: notasFinales,
+      fechaEntregaEstimada: entregaFinal,
+      total: orden.total,
+      anticipo
     });
-
-    // 3. Sección Total
-    doc.fillColor("#000000");
-    currentY += 10;
-    doc.fontSize(11).font("Helvetica-Bold");
-    const totalMostrar = parseFloat(orden.total || totalCalculado).toFixed(2);
-    doc.text(`TOTAL: $${totalMostrar}`, startX, currentY, { width: tableWidth, align: "right" });
-
-    // Mensaje Final
-    currentY += 25;
-    doc.fontSize(8.5).font("Helvetica").text("¡Gracias por su preferencia!", startX, currentY, { width: tableWidth, align: "center" });
-
-    doc.end();
   } catch (error) {
-    console.error("Error al generar el PDF de Nota de Venta:", error);
-    res.status(500).json({ exito: false, mensaje: "Error al generar la Nota de Venta PDF" });
+    console.error("Error al generar el PDF de Orden (3 talones):", error);
+    res.status(500).json({ exito: false, mensaje: "Error al generar la Orden de Trabajo PDF" });
   }
 };
 

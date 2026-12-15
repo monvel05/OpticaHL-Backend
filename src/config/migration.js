@@ -97,6 +97,54 @@ async function migrate() {
       WHERE marca IS NOT NULL AND TRIM(marca) != '' AND TRIM(marca) != 'Sin Marca' AND TRIM(marca) != 'Sin marca'
     `).catch(() => {});
 
+    // Columnas de Prisma en graduacion_orden
+    const [gradCols] = await pool.query('SHOW COLUMNS FROM graduacion_orden').catch(() => [[]]);
+    const gradColNames = new Set((gradCols || []).map((c) => c.Field));
+    if (gradColNames.size > 0) {
+      if (!gradColNames.has('od_prisma')) {
+        await pool.query('ALTER TABLE graduacion_orden ADD COLUMN od_prisma VARCHAR(30) NULL AFTER od_adicion').catch(() => {});
+      }
+      if (!gradColNames.has('oi_prisma')) {
+        await pool.query('ALTER TABLE graduacion_orden ADD COLUMN oi_prisma VARCHAR(30) NULL AFTER oi_adicion').catch(() => {});
+      }
+    }
+
+    // Columnas de orden (folio_rx, notas, fecha_entrega_estimada)
+    const [ordenCols] = await pool.query('SHOW COLUMNS FROM orden').catch(() => [[]]);
+    const ordenColNames = new Set((ordenCols || []).map((c) => c.Field));
+    if (ordenColNames.size > 0) {
+      if (!ordenColNames.has('folio_rx')) {
+        await pool.query('ALTER TABLE orden ADD COLUMN folio_rx VARCHAR(60) NULL').catch(() => {});
+      }
+      if (!ordenColNames.has('notas')) {
+        await pool.query('ALTER TABLE orden ADD COLUMN notas TEXT NULL').catch(() => {});
+      }
+      if (!ordenColNames.has('fecha_entrega_estimada')) {
+        await pool.query('ALTER TABLE orden ADD COLUMN fecha_entrega_estimada VARCHAR(50) NULL').catch(() => {});
+      }
+    }
+
+    // Columnas de ordenes_reparacion (id_sucursal, id_operador, fecha_entrega_estimada)
+    const [repCols] = await pool.query('SHOW COLUMNS FROM ordenes_reparacion').catch(() => [[]]);
+    const repColNames = new Set((repCols || []).map((c) => c.Field));
+    if (repColNames.size > 0) {
+      if (!repColNames.has('id_sucursal')) {
+        await pool.query('ALTER TABLE ordenes_reparacion ADD COLUMN id_sucursal VARCHAR(50) NULL').catch(() => {});
+      }
+      if (!repColNames.has('id_operador')) {
+        await pool.query('ALTER TABLE ordenes_reparacion ADD COLUMN id_operador INT NULL').catch(() => {});
+      }
+      if (!repColNames.has('fecha_entrega_estimada')) {
+        await pool.query('ALTER TABLE ordenes_reparacion ADD COLUMN fecha_entrega_estimada VARCHAR(50) NULL').catch(() => {});
+      }
+    }
+
+    // Cédula profesional opcional para optometristas
+    const [opCedulaCols] = await pool.query("SHOW COLUMNS FROM operadores LIKE 'cedula_profesional'").catch(() => [[]]);
+    if (opCedulaCols && opCedulaCols.length === 0) {
+      await pool.query('ALTER TABLE operadores ADD COLUMN cedula_profesional VARCHAR(50) NULL').catch(() => {});
+    }
+
     console.info('[Migration] Migración completada correctamente.');
     process.exit(0);
   } catch (error) {
