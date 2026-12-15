@@ -1,7 +1,31 @@
 const pool = require('../config/db');
 const fs = require('fs');
-const { exec } = require('child_process');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
 const { generarZPLEtiquetaOptica } = require('../utils/zplGenerator');
+
+// Validación estricta del nombre de impresora para prevenir OS Command Injection (OWASP A03)
+const PRINTER_NAME_REGEX = /^[a-zA-Z0-9_\-. ]{1,64}$/;
+
+const sanitizarErrorDetalle = (error) =>
+    process.env.NODE_ENV === 'development' ? error.message : undefined;
+
+const enviarZplAlSpooler = (zplCompleto, printer, callback) => {
+    const tempFile = path.join(os.tmpdir(), `opticahl-zpl-${crypto.randomUUID()}.zpl`);
+    fs.writeFileSync(tempFile, zplCompleto, 'utf8');
+
+    const cmd = process.platform === 'win32' ? 'print' : 'lpr';
+    const args = process.platform === 'win32'
+        ? [`/D:${printer}`, tempFile]
+        : ['-P', printer, tempFile];
+
+    execFile(cmd, args, { windowsHide: true, timeout: 10000 }, (error) => {
+        fs.unlink(tempFile, () => {});
+        callback(error);
+    });
+};
 
 // Obtener o buscar proveedores activos
 const obtenerProveedores = async (req, res) => {
@@ -24,7 +48,7 @@ const obtenerProveedores = async (req, res) => {
         res.status(200).json(rows);
     } catch (error) {
         console.error('Error al obtener proveedores:', error);
-        res.status(500).json({ success: false, message: 'Error interno del servidor', detalle: error.message });
+        res.status(500).json({ success: false, message: 'Error interno del servidor', detalle: sanitizarErrorDetalle(error) });
     }
 };
 
@@ -216,7 +240,7 @@ const guardarVale = async (req, res) => {
         res.status(201).json({ success: true, id_vale: idVale, message: 'Vale registrado con éxito' });
     } catch (error) {
         console.error('Error al guardar vale:', error);
-        res.status(500).json({ success: false, message: 'Error al registrar el vale', detalle: error.message });
+        res.status(500).json({ success: false, message: 'Error al registrar el vale', detalle: sanitizarErrorDetalle(error) });
     }
 };
 
@@ -237,15 +261,15 @@ const imprimirEtiquetas = async (req, res) => {
             }
         });
 
-        const filePath = './etiquetas_temp.zpl';
-        fs.writeFileSync(filePath, zplCompleto);
+        const printer = (nombreImpresora || 'ZebraDesigner').trim();
+        if (!PRINTER_NAME_REGEX.test(printer)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Nombre de impresora inválido. Solo se permiten letras, números, espacios, guiones y puntos.'
+            });
+        }
 
-        const printer = nombreImpresora || 'ZebraDesigner';
-        const command = process.platform === 'win32'
-            ? `print /D:"${printer}" "${filePath}"`
-            : `lpr -P "${printer}" "${filePath}"`;
-
-        exec(command, (error) => {
+        enviarZplAlSpooler(zplCompleto, printer, (error) => {
             // Incluso si el comando físico local de spooler falla (ej. si la impresora no está configurada con ese nombre de cola en Windows),
             // regresamos el ZPL generado para que el navegador o Zebra Browser Print pueda procesarlo directamente.
             if (error) {
@@ -267,7 +291,7 @@ const imprimirEtiquetas = async (req, res) => {
 
     } catch (error) {
         console.error('Error en el servicio de impresión:', error);
-        res.status(500).json({ success: false, message: 'Error interno al procesar impresión', detalle: error.message });
+        res.status(500).json({ success: false, message: 'Error interno al procesar impresión', detalle: sanitizarErrorDetalle(error) });
     }
 };
 
@@ -300,15 +324,15 @@ const reimprimirEtiquetaIndividual = async (req, res) => {
             zplCompleto += generarZPLEtiquetaOptica(articulo) + '\n';
         }
 
-        const filePath = './etiquetas_temp.zpl';
-        fs.writeFileSync(filePath, zplCompleto);
+        const printer = (nombreImpresora || 'ZebraDesigner').trim();
+        if (!PRINTER_NAME_REGEX.test(printer)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Nombre de impresora inválido. Solo se permiten letras, números, espacios, guiones y puntos.'
+            });
+        }
 
-        const printer = nombreImpresora || 'ZebraDesigner';
-        const command = process.platform === 'win32'
-            ? `print /D:"${printer}" "${filePath}"`
-            : `lpr -P "${printer}" "${filePath}"`;
-
-        exec(command, (error) => {
+        enviarZplAlSpooler(zplCompleto, printer, (error) => {
             if (error) {
                 console.warn('Aviso reimpresión spooler:', error.message);
                 return res.status(200).json({
@@ -330,7 +354,7 @@ const reimprimirEtiquetaIndividual = async (req, res) => {
 
     } catch (error) {
         console.error('Error al reimprimir etiqueta:', error);
-        res.status(500).json({ success: false, message: 'Error al reimprimir etiqueta', detalle: error.message });
+        res.status(500).json({ success: false, message: 'Error al reimprimir etiqueta', detalle: sanitizarErrorDetalle(error) });
     }
 };
 

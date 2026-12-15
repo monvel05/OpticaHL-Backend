@@ -6,6 +6,12 @@ const correoService = require('../services/correo.service');
 const cfdiService = require('../services/cfdi.service');
 const path = require('path');
 const fs = require('fs');
+const {
+  RFC_REGEX,
+  CP_REGEX,
+  resolverSucursalOperativa,
+  resolverOperadorId
+} = require('../utils/securityHelpers');
 
 const TASA_IVA = 0.16;
 
@@ -183,6 +189,17 @@ const timbrarFactura = async (req, res) => {
       }
     }
 
+    const rfcLimpio = String(ordenCliente.rfc || '').trim().toUpperCase();
+    const cpLimpio = String(ordenCliente.cp || '').trim();
+    if (!RFC_REGEX.test(rfcLimpio)) {
+      return res.status(400).json({ exito: false, mensaje: 'El RFC del receptor no tiene un formato fiscal válido.' });
+    }
+    if (!CP_REGEX.test(cpLimpio)) {
+      return res.status(400).json({ exito: false, mensaje: 'El código postal del receptor debe tener exactamente 5 dígitos.' });
+    }
+    ordenCliente.rfc = rfcLimpio;
+    ordenCliente.cp = cpLimpio;
+
     // 2. Determinar la lista de conceptos final
     let conceptosFinales = [];
 
@@ -331,13 +348,16 @@ const timbrarFactura = async (req, res) => {
       }
     }
 
+    const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
+    const idOperadorSeguro = resolverOperadorId(req, id_operador);
+
     await connection.query(
       `INSERT INTO factura 
        (num_factura, folio_interno, folio_orden, fecha, iva, subtotal, descuento, iva_trasladado, total, serie, metodo_pago, forma_pago, estatus, id_sucursal, id_cliente, id_operador) 
        VALUES (?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         num_factura, folioInterno, folioOrdenFK, iva_trasladado.toFixed(2), subtotal.toFixed(2), descuentoTotal.toFixed(2), iva_trasladado.toFixed(2), total.toFixed(2), 
-        serie, metodo_pago, forma_pago, 'VIGENTE', id_sucursal || 'HL01', idClienteFinal, id_operador || 1
+        serie, metodo_pago, forma_pago, 'VIGENTE', sucursalSegura, idClienteFinal, idOperadorSeguro
       ]
     );
 

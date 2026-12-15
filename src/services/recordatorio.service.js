@@ -6,6 +6,14 @@ const fs = require('fs');
 
 const LOGO_PATH = path.join(__dirname, '../assets/logo-hospital-de-lentes.png');
 
+const escaparHtml = (texto) =>
+  String(texto || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 const getRecordatorioTransporter = () => {
   const user = process.env.MAIL_VENTAS_USER || process.env.EMAIL_USER;
   const pass = process.env.MAIL_VENTAS_PASS || process.env.EMAIL_PASS;
@@ -53,7 +61,7 @@ cron.schedule('0 9 * * *', async () => {
                     <div style="text-align: center; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 2px solid #e2e8f0;">
                       ${hasLogo ? '<img src="cid:logoHospitalLentes" alt="Hospital de Lentes" style="max-width: 170px; height: auto; display: inline-block;" />' : '<h2 style="margin: 0; color: #1e3a8a;">Hospital de Lentes</h2>'}
                     </div>
-                    <h3 style="color: #1e3a8a; margin-top: 0;">Hola ${paciente.nombre_completo},</h3>
+                    <h3 style="color: #1e3a8a; margin-top: 0;">Hola ${escaparHtml(paciente.nombre_completo)},</h3>
                     <p>Ha pasado un año desde tu última visita a <b>Hospital de Lentes</b>.</p>
                     <p>La salud visual es importante. ¡Te invitamos a agendar tu examen de la vista gratuito hoy mismo!</p>
                     <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />

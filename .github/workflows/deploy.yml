@@ -1,14 +1,51 @@
-name: CI/CD Backend Deploy to AWS EC2
+name: CI/CD Backend — Tests Mocha, Seguridad OWASP y Deploy EC2
 
 on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
+  test-and-security:
+    name: Pruebas Mocha y Auditoría OWASP
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Instalar dependencias
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 'true'
+        run: npm ci
+
+      - name: Ejecutar suite completa de pruebas (Mocha)
+        env:
+          NODE_ENV: test
+          JWT_SECRET: ci_test_jwt_secret_opticahl
+        run: npm test
+
+      - name: Auditoría de dependencias de producción (OWASP / npm audit)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Escaneo RetireJS en código fuente
+        run: npm run security:retire
+
   deploy:
     name: Despliegue en EC2 Ubuntu
+    needs: test-and-security
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

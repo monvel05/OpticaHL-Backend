@@ -58,10 +58,27 @@ const crear = async (req, res) => {
     fecha_fin
   } = req.body;
 
-  if (!nombre || !porcentaje_descuento || !fecha_inicio || !fecha_fin) {
+  if (!nombre || porcentaje_descuento === undefined || porcentaje_descuento === null || !fecha_inicio || !fecha_fin) {
     return res.status(400).json({
       exito: false,
       mensaje: "Nombre, porcentaje de descuento y fechas de inicio y fin son obligatorios."
+    });
+  }
+
+  const porcentajeNum = parseFloat(porcentaje_descuento);
+  if (!Number.isFinite(porcentajeNum) || porcentajeNum <= 0 || porcentajeNum > 100) {
+    return res.status(400).json({
+      exito: false,
+      mensaje: "El porcentaje de descuento debe ser un número mayor a 0 y menor o igual a 100."
+    });
+  }
+
+  const inicioDate = new Date(fecha_inicio);
+  const finDate = new Date(fecha_fin);
+  if (Number.isNaN(inicioDate.getTime()) || Number.isNaN(finDate.getTime()) || finDate < inicioDate) {
+    return res.status(400).json({
+      exito: false,
+      mensaje: "Las fechas son inválidas o la fecha de fin es anterior a la fecha de inicio."
     });
   }
 

@@ -13,7 +13,7 @@ const login = async (req, res) => {
         // Consulta normalizada con nombres en minúsculas (MER oficial)
         const [usuarios] = await pool.query(
             `SELECT o.id_operador, o.nombre_completo, o.usuario_login, o.password_hash, 
-                    o.id_sucursal, o.activo,
+                    o.id_sucursal, o.activo, COALESCE(o.token_version, 1) AS token_version,
                     GROUP_CONCAT(r.nombre_rol) AS roles
              FROM operadores o
              LEFT JOIN operador_roles opr ON o.id_operador = opr.id_operador
@@ -24,7 +24,7 @@ const login = async (req, res) => {
         );
 
         if (usuarios.length === 0) {
-            return res.status(401).json({ message: "Usuario no encontrado o inactivo." });
+            return res.status(401).json({ message: "Credenciales inválidas." });
         }
 
         const operador = usuarios[0];
@@ -40,7 +40,7 @@ const login = async (req, res) => {
 
         const passwordValido = await bcrypt.compare(password, operador.password_hash);
         if (!passwordValido) {
-            return res.status(401).json({ message: "Contraseña incorrecta." });
+            return res.status(401).json({ message: "Credenciales inválidas." });
         }
 
         const rolesArray = operador.roles ? operador.roles.split(',').map(r => r.trim()).filter(Boolean) : [];
@@ -52,7 +52,8 @@ const login = async (req, res) => {
             nombre: operador.nombre_completo,
             usuario: operador.usuario_login,
             id_sucursal: sucursal_actual,
-            roles: rolesArray
+            roles: rolesArray,
+            token_version: Number(operador.token_version ?? 1)
         };
 
         const secret = process.env.JWT_SECRET;

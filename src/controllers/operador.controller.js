@@ -151,8 +151,12 @@ const crearOperador = async (req, res) => {
     const [existe] = await connection.query('SELECT id_operador FROM operadores WHERE usuario_login = ?', [usuario_login]);
     if (existe.length > 0) throw new Error('El nombre de usuario ya está en uso.');
 
+    if (!password || String(password).trim().length < 6) {
+      throw new Error('La contraseña es obligatoria y debe tener al menos 6 caracteres.');
+    }
+
     const salt = await bcrypt.genSalt(10);
-    const password_hash = await bcrypt.hash(password || '123456', salt);
+    const password_hash = await bcrypt.hash(password, salt);
 
     const sucursalFija = id_sucursal || 'HL01';
     const isActivo = activo !== undefined ? (activo ? 1 : 0) : 1;
@@ -249,8 +253,8 @@ const cambiarPassword = async (req, res) => {
   const { nueva_password, password } = req.body;
   const passFinal = nueva_password || password;
 
-  if (!passFinal) {
-    return res.status(400).json({ exito: false, mensaje: 'La nueva contraseña es obligatoria.' });
+  if (!passFinal || String(passFinal).trim().length < 6) {
+    return res.status(400).json({ exito: false, mensaje: 'La nueva contraseña es obligatoria y debe tener al menos 6 caracteres.' });
   }
 
   try {
@@ -258,7 +262,7 @@ const cambiarPassword = async (req, res) => {
     const password_hash = await bcrypt.hash(passFinal, salt);
 
     await pool.query(
-      `UPDATE operadores SET password_hash = ? WHERE id_operador = ?`,
+      `UPDATE operadores SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id_operador = ?`,
       [password_hash, id]
     );
     res.status(200).json({ exito: true, mensaje: 'Contraseña actualizada con éxito.' });
@@ -275,7 +279,10 @@ const cambiarEstadoOperador = async (req, res) => {
 
   try {
     const isActivo = (activo === true || activo === 1 || activo === 'true') ? 1 : 0;
-    await pool.query(`UPDATE operadores SET activo = ? WHERE id_operador = ?`, [isActivo, id]);
+    const queryEstado = isActivo === 0
+      ? `UPDATE operadores SET activo = 0, token_version = COALESCE(token_version, 1) + 1 WHERE id_operador = ?`
+      : `UPDATE operadores SET activo = 1 WHERE id_operador = ?`;
+    await pool.query(queryEstado, [id]);
     res.status(200).json({ exito: true, mensaje: `Operador ${isActivo ? 'activado' : 'desactivado'} correctamente.` });
   } catch (error) {
     console.error('Error al cambiar estado operador:', error);
@@ -288,7 +295,10 @@ const desactivarOperador = async (req, res) => {
   const { id } = req.params;
 
   try {
-    await pool.query(`UPDATE operadores SET activo = 0 WHERE id_operador = ?`, [id]);
+    await pool.query(
+      `UPDATE operadores SET activo = 0, token_version = COALESCE(token_version, 1) + 1 WHERE id_operador = ?`,
+      [id]
+    );
     res.status(200).json({ exito: true, mensaje: 'Operador desactivado correctamente.' });
   } catch (error) {
     console.error('Error al desactivar operador:', error);

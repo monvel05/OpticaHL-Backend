@@ -5,7 +5,9 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const auditLogger = require('./middlewares/audit.middleware'); // Middleware de auditoría
 require('dotenv').config();
-require('./services/recordatorio.service'); // Importamos el servicio de recordatorios para que se ejecute el cron 
+if (process.env.NODE_ENV !== 'test') {
+    require('./services/recordatorio.service'); // Importamos el servicio de recordatorios para que se ejecute el cron
+}
 
 // IMPORTACIÓN DE RUTAS 
 const authRoutes = require('./routes/auth.routes');
@@ -26,6 +28,9 @@ const soporteRoutes = require('./routes/soporte.routes');
 const correoService = require('./services/correo.service');
 
 const app = express();
+
+// Confiar en el primer proxy inverso (Nginx / ALB en AWS EC2) para obtener la IP real en rate-limit y audit_logs
+app.set('trust proxy', 1);
 
 // Ocultar cabecera que delata tecnología de servidor
 app.disable('x-powered-by');
@@ -59,6 +64,15 @@ const envOrigins = process.env.ALLOWED_ORIGINS
 
 const allowedOrigins = [...defaultOrigins, ...envOrigins];
 
+const isLocalhostOrigin = (origin) => {
+    try {
+        const parsed = new URL(origin);
+        return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    } catch {
+        return false;
+    }
+};
+
 const corsOptions = {
     origin: (origin, callback) => {
         // Permitir solicitudes sin origen (apps nativas Capacitor, scripts de servidor, Postman, etc.)
@@ -67,7 +81,7 @@ const corsOptions = {
         const esValido = allowedOrigins.includes(origin) ||
             origin.startsWith('capacitor://') ||
             origin.startsWith('ionic://') ||
-            (process.env.NODE_ENV !== 'production' && origin.includes('localhost'));
+            (process.env.NODE_ENV !== 'production' && isLocalhostOrigin(origin));
 
         if (esValido) {
             return callback(null, true);
@@ -94,7 +108,7 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(auditLogger);
 
 // Ruta de prueba
@@ -111,6 +125,7 @@ app.use('/api/marcas', marcaRoutes);
 app.use('/api/articulos', articuloRoutes);
 app.use('/api/inventario', inventarioRoutes);
 app.use('/api/clientes', clienteRoutes);
+app.use('/api/ordenes/reparacion', ordenReparacionRoutes); // Montado antes de /api/ordenes para evitar solapamiento con /:id
 app.use('/api/ordenes', ordenRoutes);
 app.use('/api/operadores', operadorRoutes);
 app.use('/api/caja', cajaRoutes);
@@ -119,7 +134,6 @@ app.use('/api/facturacion', facturacionRoutes);
 app.use('/api/sucursales', sucursalRoutes);
 app.use('/api/descuento', descuentoRoutes);
 app.use('/api/descuentos', descuentoRoutes);
-app.use('/api/ordenes/reparacion', ordenReparacionRoutes);
 app.use('/api/soporte', soporteRoutes);
 
 // ==========================================
@@ -136,13 +150,23 @@ app.use((err, req, res, next) => {
 
     console.error('💥 [Server Error]:', err);
     
+    // Sanitizar campos sensibles antes de notificar al correo de soporte (OWASP A09)
+    const sanitizarBody = (body) => {
+        if (!body || typeof body !== 'object') return body;
+        const limpio = { ...body };
+        for (const clave of ['password', 'nueva_password', 'confirmar_password', 'password_hash', 'token']) {
+            if (clave in limpio) limpio[clave] = '[REDACTED]';
+        }
+        return limpio;
+    };
+
     // Notificación asíncrona a soporte sin bloquear la respuesta
     correoService.notificarFallaSistema({
         error: err,
         metodo: req.method,
         ruta: req.originalUrl,
         operador: req.user || null,
-        body: req.body
+        body: sanitizarBody(req.body)
     }).catch(emailErr => {
         console.warn('⚠️ No se pudo enviar correo de alerta de falla:', emailErr.message);
     });
@@ -154,27 +178,29 @@ app.use((err, req, res, next) => {
 });
 
 // Captura de errores no controlados a nivel de proceso
-process.on('unhandledRejection', (reason, promise) => {
-    console.error('💥 [Unhandled Rejection]:', reason);
-    correoService.notificarFallaSistema({
-        error: reason instanceof Error ? reason : new Error(String(reason)),
-        metodo: 'PROCESO',
-        ruta: 'unhandledRejection',
-        operador: null,
-        body: null
-    }).catch(() => {});
-});
+if (process.env.NODE_ENV !== 'test') {
+    process.on('unhandledRejection', (reason, promise) => {
+        console.error('💥 [Unhandled Rejection]:', reason);
+        correoService.notificarFallaSistema({
+            error: reason instanceof Error ? reason : new Error(String(reason)),
+            metodo: 'PROCESO',
+            ruta: 'unhandledRejection',
+            operador: null,
+            body: null
+        }).catch(() => {});
+    });
 
-process.on('uncaughtException', (err) => {
-    console.error('💥 [Uncaught Exception]:', err);
-    correoService.notificarFallaSistema({
-        error: err,
-        metodo: 'PROCESO',
-        ruta: 'uncaughtException',
-        operador: null,
-        body: null
-    }).catch(() => {});
-});
+    process.on('uncaughtException', (err) => {
+        console.error('💥 [Uncaught Exception]:', err);
+        correoService.notificarFallaSistema({
+            error: err,
+            metodo: 'PROCESO',
+            ruta: 'uncaughtException',
+            operador: null,
+            body: null
+        }).catch(() => {});
+    });
+}
 
 // Auto-ejecución no bloqueante del esquema de base de datos para producción
 const runSchemaAutoMigration = async () => {
@@ -208,6 +234,12 @@ const runSchemaAutoMigration = async () => {
             await pool.query("ALTER TABLE sucursales ADD COLUMN telefono VARCHAR(20) AFTER direccion").catch(() => {});
         }
 
+        // 2.5 Columna token_version en operadores para revocación inmediata de sesiones JWT (OWASP A07)
+        const [opCols] = await pool.query("SHOW COLUMNS FROM operadores LIKE 'token_version'").catch(() => [[]]);
+        if (opCols && opCols.length === 0) {
+            await pool.query("ALTER TABLE operadores ADD COLUMN token_version INT NOT NULL DEFAULT 1").catch(() => {});
+        }
+
         // 3. Proveedor por defecto
         await pool.query(`
           INSERT INTO proveedores (id_proveedor, nombre, activo) 
@@ -224,7 +256,11 @@ const runSchemaAutoMigration = async () => {
 };
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-    console.log(`🚀 Servidor backend corriendo en http://localhost:${PORT}`);
-    runSchemaAutoMigration();
-});
+if (require.main === module) {
+    app.listen(PORT, () => {
+        console.log(`🚀 Servidor backend corriendo en http://localhost:${PORT}`);
+        runSchemaAutoMigration();
+    });
+}
+
+module.exports = app;
