@@ -631,13 +631,16 @@ const descargarPDF = async (req, res) => {
       }
     };
 
-    const nombrePdf = `${num_factura}.pdf`;
+    const nombrePdf = `${path.basename(num_factura)}.pdf`;
     await pdfService.generarFacturaPDF(datosPDF, nombrePdf);
-    const newPdfPath = path.join(__dirname, '../../public/facturas', nombrePdf);
-    
+
+    if (!pdfPath.startsWith(facturasDir + path.sep)) {
+      return res.status(400).json({ exito: false, mensaje: 'Ruta de factura inválida.' });
+    }
+
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename=${nombrePdf}`);
-    return res.sendFile(newPdfPath);
+    return res.sendFile(pdfPath);
 
   } catch (error) {
     console.error('Error al descargar PDF:', error);

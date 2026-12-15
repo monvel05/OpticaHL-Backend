@@ -88,7 +88,7 @@ const obtenerSucursalPorId = async (req, res) => {
       datos: sucursal
     });
   } catch (error) {
-    console.error(`Error al obtener sucursal ${id}:`, error);
+    console.error('Error al obtener sucursal por ID:', error);
     return res.status(500).json({
       exito: false,
       mensaje: 'Error interno al consultar la sucursal.'
@@ -197,7 +197,7 @@ const actualizarSucursal = async (req, res) => {
       }
     });
   } catch (error) {
-    console.error(`Error al actualizar sucursal ${id}:`, error);
+    console.error('Error al actualizar sucursal:', error);
     return res.status(500).json({
       exito: false,
       mensaje: 'Error interno al actualizar la sucursal.'
@@ -235,7 +235,7 @@ const cambiarEstadoSucursal = async (req, res) => {
       mensaje: `Sucursal ${estadoActivo ? 'activada' : 'desactivada'} exitosamente.`
     });
   } catch (error) {
-    console.error(`Error al cambiar estado de sucursal ${id}:`, error);
+    console.error('Error al cambiar estado de sucursal:', error);
     return res.status(500).json({
       exito: false,
       mensaje: 'Error interno al cambiar el estado de la sucursal.'
@@ -266,7 +266,7 @@ const eliminarSucursal = async (req, res) => {
           mensaje: `La sucursal ${id} contiene registros asociados en el sistema (operadores, inventario u órdenes). Fue desactivada correctamente para mantener la integridad de los datos.`
         });
       } catch (softError) {
-        console.error(`Error al desactivar sucursal ${id}:`, softError);
+        console.error('Error al desactivar sucursal:', softError);
         return res.status(500).json({
           exito: false,
           mensaje: 'Error interno al desactivar la sucursal.'
@@ -274,7 +274,7 @@ const eliminarSucursal = async (req, res) => {
       }
     }
 
-    console.error(`Error al eliminar sucursal ${id}:`, error);
+    console.error('Error al eliminar sucursal:', error);
     return res.status(500).json({
       exito: false,
       mensaje: 'Error interno al eliminar la sucursal.'
