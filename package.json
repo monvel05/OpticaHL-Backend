@@ -44,5 +44,10 @@
     "retire": "^6.1.2",
     "sinon": "^22.1.0",
     "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "semver": "^7.8.6",
+    "minimatch": "^11.0.17",
+    "glob": "^15.0.8"
   }
 }
