@@ -636,6 +636,184 @@ const obtenerDashboardProductividadPersonal = async (req, res) => {
   }
 };
 
+/**
+ * Corte de Inventario por rango de fechas / periodo (semana, mes, año), sucursal, marca y proveedor.
+ * @route GET /api/reporte/corte-inventario
+ */
+const obtenerCorteInventario = async (req, res) => {
+  const { fecha_inicio, fecha_fin, periodo, id_sucursal, marca, id_proveedor } = req.query;
+
+  // Resolver rango de fechas
+  const hoy = new Date();
+  const formatDate = (d) => d.toISOString().slice(0, 10);
+  let fInicio = fecha_inicio;
+  let fFin = fecha_fin;
+
+  if (!fInicio || !fFin) {
+    const finDate = new Date(hoy);
+    const iniDate = new Date(hoy);
+    if (periodo === 'semana') {
+      iniDate.setDate(finDate.getDate() - 7);
+    } else if (periodo === 'anio') {
+      iniDate.setMonth(0, 1);
+    } else {
+      // 'mes' por defecto
+      iniDate.setDate(1);
+    }
+    fInicio = fInicio || formatDate(iniDate);
+    fFin = fFin || formatDate(finDate);
+  }
+
+  try {
+    const esTodasSucursales = !id_sucursal || id_sucursal === 'TODAS' || id_sucursal === 'ALL' || id_sucursal === '0';
+
+    let sql = `
+      SELECT 
+        a.id_articulo,
+        a.codigo,
+        a.nombre,
+        a.categoria,
+        a.id_proveedor,
+        COALESCE(p.razon_social, p.nombre, 'Proveedor General') AS proveedor_nombre,
+        COALESCE(a.costo, 0) AS costo,
+        COALESCE(a.precio_venta, 0) AS precio_venta,
+        COALESCE(det.marca, '') AS marca,
+        COALESCE(det.color, '') AS color,
+        COALESCE(det.material, '') AS material
+      FROM articulos a
+      LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+      LEFT JOIN proveedores p ON a.id_proveedor = p.id_proveedor
+      WHERE a.activo = 1 AND a.categoria != 'SERVICIO'
+    `;
+    const params = [];
+
+    if (id_proveedor && id_proveedor !== '0' && id_proveedor !== 'TODAS') {
+      sql += ' AND a.id_proveedor = ?';
+      params.push(Number(id_proveedor));
+    }
+
+    if (marca && marca.trim() !== '' && marca !== 'TODAS') {
+      sql += ' AND LOWER(TRIM(COALESCE(det.marca, ""))) = LOWER(TRIM(?))';
+      params.push(marca.trim());
+    }
+
+    sql += ' ORDER BY det.marca ASC, a.nombre ASC';
+    const [articulosRows] = await pool.query(sql, params);
+
+    // Stock actual por artículo (según sucursal o suma global)
+    let stockSql = esTodasSucursales
+      ? 'SELECT id_articulo, SUM(stock_actual) AS stock_actual FROM inventario_sucursal GROUP BY id_articulo'
+      : 'SELECT id_articulo, stock_actual FROM inventario_sucursal WHERE id_sucursal = ?';
+    const [stockRows] = await pool.query(stockSql, esTodasSucursales ? [] : [id_sucursal]).catch(() => [[]]);
+    const stockMap = {};
+    (stockRows || []).forEach(r => {
+      stockMap[r.id_articulo] = Number(r.stock_actual) || 0;
+    });
+
+    // Unidades vendidas en el periodo (detalle_venta + orden)
+    let ventasSql = `
+      SELECT dv.id_articulo, SUM(dv.cantidad) AS vendidos
+      FROM detalle_venta dv
+      JOIN orden o ON dv.folio_orden = o.folio_orden
+      WHERE DATE(o.fecha_emision) BETWEEN ? AND ?
+        AND o.estatus != 'CANCELADA'
+    `;
+    const ventasParams = [fInicio, fFin];
+    if (!esTodasSucursales) {
+      ventasSql += ' AND o.id_sucursal = ?';
+      ventasParams.push(id_sucursal);
+    }
+    ventasSql += ' GROUP BY dv.id_articulo';
+    const [ventasRows] = await pool.query(ventasSql, ventasParams).catch(() => [[]]);
+    const ventasMap = {};
+    (ventasRows || []).forEach(r => {
+      ventasMap[r.id_articulo] = Number(r.vendidos) || 0;
+    });
+
+    // Unidades compradas en el periodo (articulos creados con id_compra + compras)
+    const [comprasRows] = await pool.query(
+      `SELECT a.id_articulo, COUNT(*) AS registros_compra
+       FROM articulos a
+       JOIN compras c ON a.id_compra = c.id_compra
+       WHERE DATE(c.fecha_factura) BETWEEN ? AND ?
+       GROUP BY a.id_articulo`,
+      [fInicio, fFin]
+    ).catch(() => [[]]);
+    const comprasMap = {};
+    (comprasRows || []).forEach(r => {
+      comprasMap[r.id_articulo] = Number(r.registros_compra) || 0;
+    });
+
+    // Traslados recibidos en el periodo
+    let trasSql = `
+      SELECT COUNT(*) AS total_traslados, COALESCE(SUM(cantidad), 0) AS total_piezas_traslado
+      FROM solicitudes_traslado
+      WHERE estatus = 'RECIBIDA' AND DATE(fecha_recepcion) BETWEEN ? AND ?
+    `;
+    const trasParams = [fInicio, fFin];
+    if (!esTodasSucursales) {
+      trasSql += ' AND (id_sucursal_origen = ? OR id_sucursal_destino = ?)';
+      trasParams.push(id_sucursal, id_sucursal);
+    }
+    const [trasRows] = await pool.query(trasSql, trasParams).catch(() => [[{ total_traslados: 0, total_piezas_traslado: 0 }]]);
+
+    let totalUnidades = 0;
+    let valorCostoTotal = 0;
+    let valorVentaTotal = 0;
+    let unidadesVendidasPeriodo = 0;
+
+    const articulos = (articulosRows || []).map(a => {
+      const stock = stockMap[a.id_articulo] || 0;
+      const costo = Number(a.costo) || 0;
+      const precioVenta = Number(a.precio_venta) || 0;
+      const valorCosto = +(stock * costo).toFixed(2);
+      const valorVenta = +(stock * precioVenta).toFixed(2);
+      const vendidos = ventasMap[a.id_articulo] || 0;
+      const comprados = comprasMap[a.id_articulo] || 0;
+
+      totalUnidades += stock;
+      valorCostoTotal += valorCosto;
+      valorVentaTotal += valorVenta;
+      unidadesVendidasPeriodo += vendidos;
+
+      return {
+        ...a,
+        costo,
+        precio_venta: precioVenta,
+        stock_actual: stock,
+        valor_costo: valorCosto,
+        valor_venta: valorVenta,
+        vendidos_periodo: vendidos,
+        comprados_periodo: comprados
+      };
+    });
+
+    return res.status(200).json({
+      exito: true,
+      datos: {
+        fecha_inicio: fInicio,
+        fecha_fin: fFin,
+        id_sucursal: esTodasSucursales ? 'TODAS' : id_sucursal,
+        marca: marca || 'TODAS',
+        id_proveedor: id_proveedor || 'TODAS',
+        resumen: {
+          total_articulos: articulos.length,
+          total_unidades: totalUnidades,
+          valor_costo_total: +valorCostoTotal.toFixed(2),
+          valor_venta_total: +valorVentaTotal.toFixed(2),
+          unidades_vendidas_periodo: unidadesVendidasPeriodo,
+          traslados_periodo: Number(trasRows?.[0]?.total_traslados) || 0,
+          piezas_trasladadas_periodo: Number(trasRows?.[0]?.total_piezas_traslado) || 0
+        },
+        articulos
+      }
+    });
+  } catch (error) {
+    console.error('Error en obtenerCorteInventario:', error);
+    return res.status(500).json({ exito: false, mensaje: 'Error al generar corte de inventario.', detalle: error.message });
+  }
+};
+
 module.exports = {
   obtenerReporteStockCritico,
   obtenerReporteProductividad,
@@ -652,5 +830,6 @@ module.exports = {
   obtenerTopProductosRotacion,
   obtenerDashboardBajaRotacion,
   obtenerDashboardMetricasFinancieras,
-  obtenerDashboardProductividadPersonal
+  obtenerDashboardProductividadPersonal,
+  obtenerCorteInventario
 };

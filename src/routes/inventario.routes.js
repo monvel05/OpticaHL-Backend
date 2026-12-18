@@ -40,6 +40,12 @@ router.put(
 );
 
 router.put(
+  '/solicitudes-traslado/:id/en-camino',
+  checkRole(['ADMINISTRADOR', 'INVENTARIO', 'MOSTRADOR', 'CAJA']),
+  inventarioController.marcarEnCaminoTraslado
+);
+
+router.put(
   '/solicitudes-traslado/:id/recibir',
   checkRole(['ADMINISTRADOR', 'INVENTARIO', 'MOSTRADOR', 'CAJA']),
   inventarioController.recibirSolicitudTraslado
@@ -49,6 +55,12 @@ router.get(
   '/solicitudes-traslado/:id/ficha-salida',
   checkRole(['ADMINISTRADOR', 'INVENTARIO', 'MOSTRADOR', 'CAJA']),
   inventarioController.obtenerFichaSalida
+);
+
+router.get(
+  '/solicitudes-traslado/:id/ficha-entrada',
+  checkRole(['ADMINISTRADOR', 'INVENTARIO', 'MOSTRADOR', 'CAJA']),
+  inventarioController.obtenerFichaEntrada
 );
 
 // ==========================================

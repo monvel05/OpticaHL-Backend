@@ -4,11 +4,21 @@ const pool = require('../config/db');
  * Asegura que la tabla marcas exista con la codificación utf8mb4_unicode_ci
  * y tenga marcas iniciales migradas
  */
+const normalizarPrefijo = (prefijo, nombreFallback = '') => {
+  const limpio = String(prefijo || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (limpio.length === 3) return limpio;
+  if (limpio.length > 3) return limpio.slice(0, 3);
+  const base = String(nombreFallback || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const combinado = (limpio + base + 'XXX').slice(0, 3);
+  return combinado;
+};
+
 const asegurarTablaMarcas = async () => {
   const ddl = `
     CREATE TABLE IF NOT EXISTS marcas (
       id_marca INT AUTO_INCREMENT PRIMARY KEY,
       nombre VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+      prefijo_codigo VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
       id_proveedor INT NULL,
       descripcion VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
       activo TINYINT(1) DEFAULT 1,
@@ -19,21 +29,39 @@ const asegurarTablaMarcas = async () => {
   `;
   await pool.query(ddl).catch(err => console.warn('Aviso crear tabla marcas:', err.message));
 
+  // Agregar columna prefijo_codigo si no existe en tablas previas
+  const [colsPrefijo] = await pool.query("SHOW COLUMNS FROM marcas LIKE 'prefijo_codigo'").catch(() => [[]]);
+  if (!colsPrefijo || colsPrefijo.length === 0) {
+    await pool.query(
+      'ALTER TABLE marcas ADD COLUMN prefijo_codigo VARCHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL AFTER nombre'
+    ).catch(() => {});
+  }
+
   // Convertir tabla marcas a utf8mb4_unicode_ci para evitar error 1267 (Illegal mix of collations)
   await pool.query(`
     ALTER TABLE marcas CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   `).catch(err => console.warn('Aviso convertir collation marcas:', err.message));
 
-  // Marcas por defecto mínimas
+  // Marcas por defecto mínimas (Varias Marcas reemplaza a Genérica / Económica)
   await pool.query(`
-    INSERT IGNORE INTO marcas (nombre, id_proveedor, descripcion, activo) VALUES
-    ('Ray-Ban', 1, 'Armazones oftálmicos y sol', 1),
-    ('Oakley', 1, 'Armazones deportivos y sol', 1),
-    ('Vogue', 1, 'Armazones de moda', 1),
-    ('Prada', 1, 'Armazones premium', 1),
-    ('Carrera', 1, 'Armazones clásicos', 1),
-    ('Genérica / Económica', 1, 'Armazones accesibles', 1)
+    UPDATE marcas SET activo = 0 WHERE nombre = 'Genérica / Económica'
   `).catch(() => {});
+
+  await pool.query(`
+    INSERT IGNORE INTO marcas (nombre, prefijo_codigo, id_proveedor, descripcion, activo) VALUES
+    ('Ray-Ban', 'RAY', 1, 'Armazones oftálmicos y sol', 1),
+    ('Oakley', 'OAK', 1, 'Armazones deportivos y sol', 1),
+    ('Vogue', 'VOG', 1, 'Armazones de moda', 1),
+    ('Prada', 'PRA', 1, 'Armazones premium', 1),
+    ('Carrera', 'CAR', 1, 'Armazones clásicos', 1),
+    ('Varias Marcas', 'VAR', 1, 'Marcas diversas y líneas generales', 1)
+  `).catch(() => {});
+
+  // Rellenar prefijo_codigo faltante en marcas existentes
+  const [sinPrefijo] = await pool.query("SELECT id_marca, nombre FROM marcas WHERE prefijo_codigo IS NULL OR TRIM(prefijo_codigo) = ''").catch(() => [[]]);
+  for (const m of (sinPrefijo || [])) {
+    await pool.query('UPDATE marcas SET prefijo_codigo = ? WHERE id_marca = ?', [normalizarPrefijo('', m.nombre), m.id_marca]).catch(() => {});
+  }
 
   // Migrar marcas existentes de articulo_detalle si las hay (forzando collation seguro)
   await pool.query(`
@@ -57,6 +85,7 @@ const obtenerMarcas = async (req, res) => {
       SELECT 
         m.id_marca,
         m.nombre,
+        m.prefijo_codigo,
         m.id_proveedor,
         COALESCE(p.nombre, p.razon_social, '') AS proveedor_nombre,
         m.descripcion,
@@ -102,13 +131,14 @@ const obtenerMarcas = async (req, res) => {
 // 2. Crear nueva marca
 // ==========================================
 const crearMarca = async (req, res) => {
-  const { nombre, id_proveedor, descripcion } = req.body;
+  const { nombre, prefijo_codigo, id_proveedor, descripcion } = req.body;
 
   if (!nombre || !nombre.trim()) {
     return res.status(400).json({ success: false, message: 'El nombre de la marca es obligatorio.' });
   }
 
   const nombreLimpio = nombre.trim();
+  const prefijoLimpio = normalizarPrefijo(prefijo_codigo, nombreLimpio);
   const idProv = id_proveedor ? Number(id_proveedor) : null;
   const desc = descripcion ? descripcion.trim() : null;
 
@@ -117,7 +147,7 @@ const crearMarca = async (req, res) => {
 
     // Verificar si ya existe por nombre
     const [existentes] = await pool.query(
-      'SELECT id_marca, nombre, id_proveedor, activo FROM marcas WHERE LOWER(nombre) = LOWER(?)',
+      'SELECT id_marca, nombre, prefijo_codigo, id_proveedor, activo FROM marcas WHERE LOWER(nombre) = LOWER(?)',
       [nombreLimpio]
     );
 
@@ -126,13 +156,13 @@ const crearMarca = async (req, res) => {
       if (encontrada.activo === 0) {
         // Reactivar
         await pool.query(
-          'UPDATE marcas SET activo = 1, id_proveedor = COALESCE(?, id_proveedor), descripcion = COALESCE(?, descripcion) WHERE id_marca = ?',
-          [idProv, desc, encontrada.id_marca]
+          'UPDATE marcas SET activo = 1, prefijo_codigo = COALESCE(?, prefijo_codigo), id_proveedor = COALESCE(?, id_proveedor), descripcion = COALESCE(?, descripcion) WHERE id_marca = ?',
+          [prefijo_codigo ? prefijoLimpio : null, idProv, desc, encontrada.id_marca]
         );
         return res.status(200).json({
           success: true,
           message: 'Marca reactivada con éxito.',
-          datos: { id_marca: encontrada.id_marca, nombre: encontrada.nombre, id_proveedor: idProv || encontrada.id_proveedor }
+          datos: { id_marca: encontrada.id_marca, nombre: encontrada.nombre, prefijo_codigo: prefijo_codigo ? prefijoLimpio : encontrada.prefijo_codigo, id_proveedor: idProv || encontrada.id_proveedor }
         });
       }
       return res.status(200).json({
@@ -143,8 +173,8 @@ const crearMarca = async (req, res) => {
     }
 
     const [result] = await pool.query(
-      'INSERT INTO marcas (nombre, id_proveedor, descripcion, activo) VALUES (?, ?, ?, 1)',
-      [nombreLimpio, idProv, desc]
+      'INSERT INTO marcas (nombre, prefijo_codigo, id_proveedor, descripcion, activo) VALUES (?, ?, ?, ?, 1)',
+      [nombreLimpio, prefijoLimpio, idProv, desc]
     );
 
     return res.status(201).json({
@@ -153,6 +183,7 @@ const crearMarca = async (req, res) => {
       datos: {
         id_marca: result.insertId,
         nombre: nombreLimpio,
+        prefijo_codigo: prefijoLimpio,
         id_proveedor: idProv,
         descripcion: desc,
         activo: 1
@@ -169,7 +200,7 @@ const crearMarca = async (req, res) => {
 // ==========================================
 const actualizarMarca = async (req, res) => {
   const { id } = req.params;
-  const { nombre, id_proveedor, descripcion, activo } = req.body;
+  const { nombre, prefijo_codigo, id_proveedor, descripcion, activo } = req.body;
 
   if (!id) {
     return res.status(400).json({ success: false, message: 'ID de marca no proporcionado.' });
@@ -182,6 +213,11 @@ const actualizarMarca = async (req, res) => {
     if (nombre !== undefined && nombre.trim() !== '') {
       campos.push('nombre = ?');
       params.push(nombre.trim());
+    }
+
+    if (prefijo_codigo !== undefined && String(prefijo_codigo).trim() !== '') {
+      campos.push('prefijo_codigo = ?');
+      params.push(normalizarPrefijo(prefijo_codigo, nombre || ''));
     }
 
     if (id_proveedor !== undefined) {

@@ -10,15 +10,81 @@ const pool = require("../config/db");
  * @param {import('express').Response} res - Respuesta con el `id_articulo` creado.
  * @returns {Promise<void>}
  */
+const resolverPrefijoCodigo = async (db, { id_marca, marca, prefijo, categoria }) => {
+  if (prefijo && String(prefijo).trim()) {
+    return String(prefijo).toUpperCase().replace(/[^A-Z0-9]/g, '').padEnd(3, 'X').slice(0, 3);
+  }
+  if (String(categoria || '').toUpperCase() === 'SERVICIO') {
+    return 'SRV';
+  }
+  if (id_marca) {
+    const [rows] = await db.query('SELECT prefijo_codigo, nombre FROM marcas WHERE id_marca = ? LIMIT 1', [Number(id_marca)]).catch(() => [[]]);
+    if (rows && rows.length > 0) {
+      const p = rows[0].prefijo_codigo || rows[0].nombre;
+      return String(p || 'ART').toUpperCase().replace(/[^A-Z0-9]/g, '').padEnd(3, 'X').slice(0, 3);
+    }
+  }
+  if (marca && String(marca).trim()) {
+    const [rows] = await db.query('SELECT prefijo_codigo, nombre FROM marcas WHERE LOWER(nombre) = LOWER(?) LIMIT 1', [String(marca).trim()]).catch(() => [[]]);
+    if (rows && rows.length > 0) {
+      const p = rows[0].prefijo_codigo || rows[0].nombre;
+      return String(p || 'ART').toUpperCase().replace(/[^A-Z0-9]/g, '').padEnd(3, 'X').slice(0, 3);
+    }
+    return String(marca).toUpperCase().replace(/[^A-Z0-9]/g, '').padEnd(3, 'X').slice(0, 3);
+  }
+  return 'ART';
+};
+
+const calcularSiguienteCodigo = async (db, opts = {}) => {
+  const prefijo = await resolverPrefijoCodigo(db, opts);
+  const [rows] = await db.query(
+    `SELECT codigo FROM articulos WHERE codigo LIKE ?`,
+    [`${prefijo}-%`]
+  ).catch(() => [[]]);
+
+  let maxNum = 0;
+  const regex = new RegExp(`^${prefijo}-(\\d+)$`, 'i');
+  for (const r of (rows || [])) {
+    const m = String(r.codigo || '').match(regex);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  const siguiente = maxNum + 1;
+  return {
+    prefijo,
+    siguiente_numero: siguiente,
+    codigo: `${prefijo}-${String(siguiente).padStart(5, '0')}`
+  };
+};
+
+/**
+ * Calcula el siguiente código XXX-XXXXX disponible para una marca o categoría.
+ * @route GET /api/articulos/siguiente-codigo
+ */
+const obtenerSiguienteCodigo = async (req, res) => {
+  const { id_marca, marca, prefijo, categoria } = req.query;
+  try {
+    const data = await calcularSiguienteCodigo(pool, { id_marca, marca, prefijo, categoria });
+    return res.status(200).json({ success: true, exito: true, ...data });
+  } catch (error) {
+    console.error('Error al calcular siguiente código:', error);
+    return res.status(500).json({ success: false, message: 'Error al generar siguiente código.', detalle: error.message });
+  }
+};
+
 const crearArticulo = async (req, res) => {
   const { 
     codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad,
-    marca, color, material, estilo, puente, diagonal, base, 
+    marca, id_marca, prefijo_codigo, color, material, estilo, puente, diagonal, base, 
     id_sucursal, stock_inicial, stock_minimo, stocks_sucursales,
     creado_por 
   } = req.body;
 
-  const safeCodigo = codigo || null;
+  let safeCodigo = codigo && String(codigo).trim() !== '' && String(codigo).toUpperCase() !== 'AUTO'
+    ? String(codigo).trim().toUpperCase()
+    : null;
   const safeNombre = nombre || null;
   const safeCategoria = categoria || 'GENERAL';
   let safeIdProveedor = (id_proveedor !== undefined && id_proveedor !== null) ? Number(id_proveedor) : null;
@@ -37,7 +103,7 @@ const crearArticulo = async (req, res) => {
 
   const safeIdSucursal = id_sucursal || 'HL01';
   const safeStockInicial = Number(stock_inicial) || 0;
-  const safeStockMinimo = Number(stock_minimo) || 5;
+  const safeStockMinimo = (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '') ? Number(stock_minimo) : 1;
 
   const conexion = await pool.getConnection();
 
@@ -91,6 +157,11 @@ const crearArticulo = async (req, res) => {
         'SELECT id_operador FROM operadores WHERE activo = 1 ORDER BY id_operador ASC LIMIT 1'
       ).catch(() => [[]]);
       safeCreadoPor = (primerOp && primerOp.length > 0) ? primerOp[0].id_operador : 1;
+    }
+
+    if (!safeCodigo) {
+      const gen = await calcularSiguienteCodigo(conexion, { id_marca, marca: safeMarca, prefijo: prefijo_codigo, categoria: safeCategoria });
+      safeCodigo = gen.codigo;
     }
 
     const queryArticulo = `
@@ -190,7 +261,7 @@ const obtenerArticulos = async (req, res) => {
                 a.id_articulo, a.codigo, a.nombre, a.categoria, a.precio_venta, a.costo,
                 d.marca, d.color, d.material, d.estilo,
                 COALESCE(i.stock_actual, 0) as stock_actual, 
-                COALESCE(i.stock_minimo, 5) as stock_minimo
+                COALESCE(i.stock_minimo, 1) as stock_minimo
             FROM articulos a
             LEFT JOIN articulo_detalle d ON a.id_articulo = d.id_articulo
             LEFT JOIN inventario_sucursal i ON a.id_articulo = i.id_articulo AND i.id_sucursal = ?
@@ -247,6 +318,11 @@ const actualizarArticulo = async (req, res) => {
   try {
     await conexion.beginTransaction();
 
+    if (!safeCodigo) {
+      const gen = await calcularSiguienteCodigo(conexion, { id_marca, marca: safeMarca, prefijo: prefijo_codigo, categoria: safeCategoria });
+      safeCodigo = gen.codigo;
+    }
+
     const queryArticulo = `
             UPDATE articulos 
             SET nombre = ?, categoria = ?, costo = ?, precio_venta = ?, unidad = ?
@@ -301,7 +377,7 @@ const actualizarArticulo = async (req, res) => {
             id_articulo,
             sucId,
             Number(cant) || 0,
-            Number(stock_minimo) || 5
+            (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '') ? Number(stock_minimo) : 1
           ]);
         }
       } else if (id_sucursal && stock_inicial !== undefined) {
@@ -315,7 +391,7 @@ const actualizarArticulo = async (req, res) => {
             id_articulo,
             id_sucursal,
             Number(stock_inicial) || 0,
-            Number(stock_minimo) || 5
+            (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '') ? Number(stock_minimo) : 1
           ]);
         }
       }
@@ -375,7 +451,7 @@ const actualizarStock = async (req, res) => {
       const stockInicialSeguro = cantidad_ajuste > 0 ? cantidad_ajuste : 0;
       const queryInsert = `
                 INSERT INTO inventario_sucursal (id_articulo, id_sucursal, stock_actual, stock_minimo)
-                VALUES (?, ?, ?, 5)
+                VALUES (?, ?, ?, 1)
             `;
       await pool.execute(queryInsert, [id_articulo, id_sucursal, stockInicialSeguro]);
     } else {
@@ -397,6 +473,7 @@ const actualizarStock = async (req, res) => {
 module.exports = {
   crearArticulo,
   obtenerArticulos,
+  obtenerSiguienteCodigo,
   actualizarArticulo,
   desactivarArticulo,
   actualizarStock,
