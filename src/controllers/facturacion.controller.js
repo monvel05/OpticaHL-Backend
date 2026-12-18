@@ -486,11 +486,15 @@ const cancelarFactura = async (req, res) => {
     await connection.beginTransaction();
 
     const [cfdiRows] = await connection.query(
-      `SELECT uuid, estatus_sat FROM cfdi_timbrado WHERE id_factura = ?`,
+      `SELECT f.serie, f.num_factura, cfdi.uuid, cfdi.estatus_sat
+       FROM factura f
+       JOIN cfdi_timbrado cfdi ON f.num_factura = cfdi.id_factura
+       WHERE f.num_factura = ?`,
       [num_factura]
     );
 
     if (cfdiRows.length === 0) {
+      await connection.rollback();
       return res.status(404).json({ exito: false, mensaje: 'Datos fiscales de la factura no encontrados.' });
     }
 
@@ -498,11 +502,56 @@ const cancelarFactura = async (req, res) => {
     uuidFiscal = cfdi.uuid;
 
     if (cfdi.estatus_sat === 'CANCELADO') {
+      await connection.rollback();
       return res.status(400).json({ exito: false, mensaje: 'La factura ya se encuentra cancelada previamente.' });
     }
 
-    const codigoRespuestaSat = `201 - Motivo ${motivo}`.slice(0, 45);
-    const acuse_pac = JSON.stringify({ mensaje: "Cancelación procesada ante el SAT", acuse: `ACUSE_${Date.now()}` });
+    const serieFactura = cfdi.serie || 'FAC';
+    const folioFactura = String(cfdi.num_factura || num_factura).replace(/^[A-Za-z]+-/, '');
+
+    let folioSustitucion = '';
+    if (motivo === '01') {
+      if (!uuid_sustitucion) {
+        await connection.rollback();
+        return res.status(400).json({ exito: false, mensaje: 'El motivo 01 requiere el UUID de la factura de sustitución.' });
+      }
+      const [sustRows] = await connection.query(
+        `SELECT f.serie, f.num_factura
+         FROM factura f
+         JOIN cfdi_timbrado cfdi ON f.num_factura = cfdi.id_factura
+         WHERE cfdi.uuid = ? LIMIT 1`,
+        [uuid_sustitucion]
+      );
+      if (sustRows.length > 0) {
+        const sustSerie = sustRows[0].serie || 'FAC';
+        const sustFolio = String(sustRows[0].num_factura).replace(/^[A-Za-z]+-/, '');
+        folioSustitucion = `${sustSerie}|${sustFolio}`;
+      } else {
+        folioSustitucion = String(uuid_sustitucion).trim();
+      }
+    }
+
+    const respuestaPAC = await pacService.cancelarComprobante({
+      serie: serieFactura,
+      folio: folioFactura,
+      motivo,
+      folioSustitucion
+    });
+
+    if (!respuestaPAC.exito) {
+      await connection.rollback();
+      return res.status(400).json({
+        exito: false,
+        mensaje: 'El SAT/PAC rechazó la cancelación',
+        detalle: respuestaPAC.mensaje
+      });
+    }
+
+    const codigoRespuestaSat = `${respuestaPAC.codigo || '201'} - Motivo ${motivo}`.slice(0, 45);
+    const acuse_pac = JSON.stringify({
+      mensaje: respuestaPAC.mensaje || 'Cancelación procesada ante el SAT',
+      acuse: respuestaPAC.xml || `ACUSE_${Date.now()}`
+    });
 
     await connection.query(
       `UPDATE factura SET estatus = 'CANCELADA' WHERE num_factura = ?`,

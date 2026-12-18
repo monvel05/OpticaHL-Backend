@@ -48,7 +48,7 @@ function resolveUserField(client) {
  */
 function resolveWsdlUrl(tipo = 'timbrado') {
   const isProd = process.env.NODE_ENV === 'production';
-  const baseTimbrado = process.env.FACTE_WSDL_URL || (isProd ? '' : 'https://desarrollo.facte.mx/cfdi4/facturacion/conector.php?wsdl');
+  const baseTimbrado = process.env.FACTE_WSDL_URL || (isProd ? '' : 'https://www.facte.mx/cfdi4/facturacion/conector.php?wsdl');
 
   if (tipo === 'pagos') {
     if (process.env.FACTE_PAGOS_WSDL_URL) return process.env.FACTE_PAGOS_WSDL_URL;
@@ -106,6 +106,8 @@ exports.timbrarComprobante = async (payloadFacte) => {
     metodoPago: payloadFacte.MetodoPago || 'PUE',
     usoCfdi: payloadFacte.UsoCFDI || 'S01',
     exportacion: '01',
+    sucFiscal: payloadFacte.suc_fiscal || process.env.FACTE_SUC_FISCAL || '',
+    docsRelacionados: payloadFacte.docs_relacionados || '',
     cliente: {
       rfc: payloadFacte.RfcReceptor || 'XAXX010101000',
       nombre: payloadFacte.NombreReceptor || 'PUBLICO EN GENERAL',
@@ -243,4 +245,123 @@ exports.timbrarComprobante = async (payloadFacte) => {
     uuid: mockUuid,
     xml: xmlMock
   };
+};
+
+/**
+ * Ejecuta descarga o cancelación en el WebService de FACTE (`conectorcd.php?wsdl`)
+ * según la documentación v6 (Diciembre 2026).
+ */
+async function ejecutarConectorDescarga({ serie, folio, cancelacion = '0', motivo = '', folioSustitucion = '' }) {
+  const allowMock = process.env.FACTE_ALLOW_MOCK === 'true';
+  const isProd = process.env.NODE_ENV === 'production';
+
+  const username = process.env.FACTE_USER || (isProd ? '' : 'pruebacombustible');
+  const password = process.env.FACTE_PASSWORD || (isProd ? '' : 'pruebacombustible');
+  const wsdlUrl = resolveWsdlUrl('cancelacion');
+  const timeoutMs = parseInt(process.env.FACTE_TIMEOUT_MS, 10) || 15000;
+
+  if (!username || !password || !wsdlUrl) {
+    return {
+      exito: false,
+      codigo: 'CONFIG_ERROR',
+      mensaje: 'Faltan credenciales o URL WSDL de cancelación/descarga de FACTE.'
+    };
+  }
+
+  try {
+    const soapResult = await new Promise((resolve, reject) => {
+      soap.createClient(wsdlUrl, { wsdl_options: { timeout: timeoutMs } }, (err, client) => {
+        if (err) return reject(err);
+
+        client.addHttpHeader('User-Agent', 'HospitalDeLentes-Backend/1.0');
+        const userField = resolveUserField(client);
+        const params = {
+          [userField]: username,
+          password,
+          serie: String(serie || 'FAC').trim(),
+          folio: String(folio || '').trim(),
+          cancelacion: String(cancelacion),
+          motivo: String(motivo || ''),
+          folioSustitucion: String(folioSustitucion || '')
+        };
+
+        const callOptions = { timeout: timeoutMs };
+        if (client.conector && typeof client.conector === 'function') {
+          client.conector(params, (callErr, result) => {
+            if (callErr) return reject(callErr);
+            resolve(result);
+          }, callOptions);
+        } else {
+          client.call('conector', params, (callErr, result) => {
+            if (callErr) return reject(callErr);
+            resolve(result);
+          }, callOptions);
+        }
+      });
+    });
+
+    const resObj = soapResult?.Descarga || soapResult?.return || soapResult;
+    const codEstatus = getValue(resObj?.codestatus);
+    const xml64 = getValue(resObj?.xml64);
+    const pdf64 = getValue(resObj?.pdf64);
+
+    // Según documentación FACTE v6 (4.6): códigos 200..205 indican éxito
+    const esExito = /^20[0-5]\b/.test(codEstatus.trim());
+    if (esExito) {
+      return {
+        exito: true,
+        codigo: codEstatus,
+        mensaje: codEstatus,
+        xml: xml64 && xml64 !== 'Error' ? Buffer.from(xml64, 'base64').toString('utf-8') : '',
+        pdfBase64: pdf64 && pdf64 !== 'Error' ? pdf64 : ''
+      };
+    }
+
+    const msgError = codEstatus || getValue(resObj?.mensaje) || 'FACTE rechazó la solicitud.';
+    if (!allowMock) {
+      return {
+        exito: false,
+        codigo: codEstatus || 'PAC_ERROR',
+        mensaje: msgError
+      };
+    }
+    console.warn(`[FACTE Cancelación/Descarga ${codEstatus}]: Usando simulación (FACTE_ALLOW_MOCK=true).`);
+  } catch (error) {
+    const httpStatus = error?.response?.status;
+    const detail = httpStatus ? `${error.message} | HTTP ${httpStatus}` : error.message;
+    if (!allowMock) {
+      return {
+        exito: false,
+        codigo: 'SOAP_CONNECTION_ERROR',
+        mensaje: `Error de conexión con FACTE: ${detail}`
+      };
+    }
+    console.warn('[FACTE Cancelación/Descarga Notice]: Usando simulación:', detail);
+  }
+
+  return {
+    exito: true,
+    codigo: cancelacion === '1' ? '201' : '200',
+    mensaje: cancelacion === '1' ? '201 - Cancelación simulada' : '200 - Consulta simulada',
+    xml: '',
+    pdfBase64: ''
+  };
+}
+
+exports.cancelarComprobante = async ({ serie, folio, motivo = '02', folioSustitucion = '' }) => {
+  return ejecutarConectorDescarga({
+    serie,
+    folio,
+    cancelacion: '1',
+    motivo,
+    folioSustitucion
+  });
+};
+
+exports.consultarDocumento = async ({ serie, folio }) => {
+  return ejecutarConectorDescarga({
+    serie,
+    folio,
+    cancelacion: '0'
+  });
 };

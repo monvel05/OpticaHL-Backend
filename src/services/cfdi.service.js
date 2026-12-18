@@ -28,11 +28,11 @@ const construirInfoCfdi = (datos) => {
   const esFacturaGlobal = datos.cliente.rfc === 'XAXX010101000';
 
   const cabecera = [
-    `Serie=${datos.serie}`,
-    `Folio=${datos.folio}`,
+    `Serie=${limpiarTextoFacte(datos.serie).slice(0, 5)}`,
+    `Folio=${datos.folio !== undefined && datos.folio !== null ? String(datos.folio).trim() : ''}`,
     `Fecha=${datos.fecha}`,
     `FormaPago=${datos.formaPago}`,
-    `CondicionesDePago=${datos.condiciones || ''}`,
+    `CondicionesDePago=${limpiarTextoFacte(datos.condiciones).slice(0, 300)}`,
     `SubTotal=${parseFloat(datos.subTotal).toFixed(2)}`,
     `Descuento=${parseFloat(datos.descuento).toFixed(2)}`,
     `Moneda=${datos.moneda || 'MXN'}`,
@@ -42,15 +42,15 @@ const construirInfoCfdi = (datos) => {
     `MetodoPago=${datos.metodoPago || 'PUE'}`,
     'Confirmacion=',
     'LeyendasFiscales=',
-    'pagare=No',
+    `pagare=${datos.pagare === 'Si' ? 'Si' : 'No'}`,
     `UsoCFDI=${datos.usoCfdi}`,
     `exportacion=${datos.exportacion || '01'}`
   ];
 
   if (esFacturaGlobal) {
-    cabecera.push('meses=01');
-    cabecera.push('periodicidad=01');
-    cabecera.push(`ano=${new Date().getFullYear()}`);
+    cabecera.push(`meses=${datos.meses || '01'}`);
+    cabecera.push(`periodicidad=${datos.periodicidad || '01'}`);
+    cabecera.push(`ano=${datos.ano || new Date().getFullYear()}`);
   }
 
   const nombreSano = limpiarTextoFacte(datos.cliente.nombre).toUpperCase();
@@ -69,7 +69,7 @@ const construirInfoCfdi = (datos) => {
     `RegimenFiscal_receptor=${limpiarTextoFacte(datos.cliente.regimenFiscal)}`,
     'nota_totales1=',
     'nota_totales2=',
-    'nota_general=Factura generada por Sistema OpticaHL',
+    'nota_general=Factura generada por Hospital de Lentes',
     `cant_conceptos=${datos.conceptos.length}`
   ];
 
@@ -97,7 +97,7 @@ const construirInfoCfdi = (datos) => {
       c.tipoFactorIeps || '0',
       c.tasaCuotaIeps || '0.0000',
       c.especialIeps || '0',
-      c.causaIva || '0',
+      c.causaIva || '',
       c.tipoFactorRetIeps || '0',
       c.tasaCuotaRetIeps || '0.0000',
       c.cuentaPredial || ''
@@ -108,9 +108,9 @@ const construirInfoCfdi = (datos) => {
 
   const pie = [
     'carta_porte=',
-    `email=${datos.cliente.email || ''}`,
-    'suc_fiscal=',
-    'docs_relacionados='
+    `email=${limpiarTextoFacte(datos.cliente.email)}`,
+    `suc_fiscal=${limpiarTextoFacte(datos.sucFiscal)}`,
+    `docs_relacionados=${datos.docsRelacionados || ''}`
   ];
 
   const infocfdi = [...cabecera, ...receptor, ...conceptosString, ...pie].join('$');
