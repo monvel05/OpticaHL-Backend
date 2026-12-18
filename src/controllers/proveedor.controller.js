@@ -211,7 +211,7 @@ const guardarCompra = async (req, res) => {
                 // Impactar stock en inventario_sucursal
                 await pool.query(
                     `INSERT INTO inventario_sucursal (id_articulo, id_sucursal, stock_actual, stock_minimo)
-                     VALUES (?, ?, ?, 5)
+                     VALUES (?, ?, ?, 1)
                      ON DUPLICATE KEY UPDATE stock_actual = stock_actual + ?`,
                     [idArticulo, sucursalDestino, cant, cant]
                 );

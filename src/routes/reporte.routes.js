@@ -26,6 +26,9 @@ router.get('/crm-recordatorios', checkRole(['ADMINISTRADOR']), reporteController
 // Inventario de lento movimiento
 router.get('/inventario-lento', checkRole(['ADMINISTRADOR', 'INVENTARIO']), reporteController.obtenerInventarioLentoMovimiento);
 
+// Corte de inventario por fecha, marca y proveedor
+router.get('/corte-inventario', checkRole(['ADMINISTRADOR', 'INVENTARIO', 'CONTADOR']), reporteController.obtenerCorteInventario);
+
 // Productividad de operadores por mes y año
 router.get('/productividad-operadores', checkRole(['ADMINISTRADOR']), reporteController.obtenerProductividadOperadores);
 

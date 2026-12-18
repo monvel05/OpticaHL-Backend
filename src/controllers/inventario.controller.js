@@ -187,7 +187,7 @@ const activarArticuloSucursal = async (req, res) => {
   try {
     const query = `
       INSERT INTO inventario_sucursal (id_articulo, id_sucursal, stock_actual, stock_minimo)
-      VALUES (?, ?, 0, 5)
+      VALUES (?, ?, 0, 1)
       ON DUPLICATE KEY UPDATE stock_actual = stock_actual
     `;
     await pool.execute(query, [id_articulo, id_sucursal]);
@@ -245,7 +245,7 @@ const obtenerInventarioGeneral = async (req, res) => {
         SELECT 
             a.id_articulo, a.codigo, a.nombre, a.categoria, a.precio_venta, a.costo,
             IFNULL(SUM(CASE WHEN s.id_sucursal IS NOT NULL THEN inv.stock_actual ELSE 0 END), 0) AS stock_actual, 
-            IFNULL(MIN(inv.stock_minimo), 5) AS stock_minimo, 
+            IFNULL(MIN(inv.stock_minimo), 1) AS stock_minimo, 
             det.marca, det.color, det.material, det.estilo
         FROM articulos a
         LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo
@@ -258,7 +258,7 @@ const obtenerInventarioGeneral = async (req, res) => {
         SELECT 
             a.id_articulo, a.codigo, a.nombre, a.categoria, a.precio_venta, a.costo,
             IFNULL(inv.stock_actual, 0) AS stock_actual, 
-            IFNULL(inv.stock_minimo, 5) AS stock_minimo, 
+            IFNULL(inv.stock_minimo, 1) AS stock_minimo, 
             det.marca, det.color, det.material, det.estilo
         FROM articulos a
         LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo AND inv.id_sucursal = ?
@@ -310,7 +310,7 @@ const obtenerInventarioGeneral = async (req, res) => {
         precio_venta: Number(art.precio_venta) || 0,
         costo: Number(art.costo) || 0,
         stock_actual: Number(art.stock_actual) || 0,
-        stock_minimo: Number(art.stock_minimo) || 5,
+        stock_minimo: Number(art.stock_minimo) || 1,
         marca: art.marca || "Sin Marca",
         color: art.color || "N/A",
         material: art.material || "N/A",
@@ -483,7 +483,8 @@ const asegurarTablaSolicitudes = async () => {
       cantidad INT NOT NULL DEFAULT 1,
       id_operador_solicita INT NULL,
       id_operador_autoriza INT NULL,
-      estatus ENUM('PENDIENTE', 'ACEPTADA', 'RECHAZADA', 'RECIBIDA') DEFAULT 'PENDIENTE',
+      id_operador_recibe INT NULL,
+      estatus ENUM('PENDIENTE', 'ACEPTADA', 'EN_CAMINO', 'RECHAZADA', 'RECIBIDA') DEFAULT 'PENDIENTE',
       motivo TEXT NULL,
       fecha_solicitud TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       fecha_autorizacion DATETIME NULL,
@@ -494,58 +495,157 @@ const asegurarTablaSolicitudes = async () => {
     ) ENGINE=InnoDB;
   `;
   await pool.query(createTableSQL).catch(err => console.warn('Aviso crear solicitudes_traslado:', err.message));
+
+  await pool.query(
+    "ALTER TABLE solicitudes_traslado MODIFY COLUMN estatus ENUM('PENDIENTE', 'ACEPTADA', 'EN_CAMINO', 'RECHAZADA', 'RECIBIDA') DEFAULT 'PENDIENTE'"
+  ).catch(() => {});
+
+  const [colsRecibe] = await pool.query("SHOW COLUMNS FROM solicitudes_traslado LIKE 'id_operador_recibe'").catch(() => [[]]);
+  if (!colsRecibe || colsRecibe.length === 0) {
+    await pool.query('ALTER TABLE solicitudes_traslado ADD COLUMN id_operador_recibe INT NULL AFTER id_operador_autoriza').catch(() => {});
+  }
+
+  const createDetalleSQL = `
+    CREATE TABLE IF NOT EXISTS solicitudes_traslado_detalle (
+      id_detalle INT AUTO_INCREMENT PRIMARY KEY,
+      id_solicitud INT NOT NULL,
+      id_articulo INT NOT NULL,
+      cantidad INT NOT NULL DEFAULT 1,
+      INDEX idx_std_sol (id_solicitud),
+      INDEX idx_std_art (id_articulo)
+    ) ENGINE=InnoDB;
+  `;
+  await pool.query(createDetalleSQL).catch(err => console.warn('Aviso crear solicitudes_traslado_detalle:', err.message));
+};
+
+const obtenerItemsDeSolicitud = async (db, sol) => {
+  const [detRows] = await db.query(
+    `SELECT std.id_articulo, std.cantidad,
+            COALESCE(a.codigo, '') AS codigo,
+            COALESCE(a.nombre, '') AS nombre,
+            COALESCE(a.precio_venta, 0) AS precio_venta,
+            COALESCE(det.marca, '') AS marca,
+            COALESCE(det.color, '') AS color,
+            COALESCE(det.material, '') AS material
+     FROM solicitudes_traslado_detalle std
+     LEFT JOIN articulos a ON std.id_articulo = a.id_articulo
+     LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+     WHERE std.id_solicitud = ?`,
+    [sol.id_solicitud]
+  ).catch(() => [[]]);
+
+  if (detRows && detRows.length > 0) {
+    return detRows.map(d => ({
+      ...d,
+      cantidad: Number(d.cantidad) || 1,
+      precio_venta: Number(d.precio_venta) || 0
+    }));
+  }
+
+  // Fallback para solicitudes antiguas de un solo artículo
+  const [artRows] = await db.query(
+    `SELECT a.id_articulo, COALESCE(a.codigo, '') AS codigo, COALESCE(a.nombre, '') AS nombre,
+            COALESCE(a.precio_venta, 0) AS precio_venta,
+            COALESCE(det.marca, '') AS marca, COALESCE(det.color, '') AS color, COALESCE(det.material, '') AS material
+     FROM articulos a
+     LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+     WHERE a.id_articulo = ?`,
+    [sol.id_articulo]
+  ).catch(() => [[]]);
+  const art = artRows[0] || {};
+  return [{
+    id_articulo: sol.id_articulo,
+    cantidad: Number(sol.cantidad) || 1,
+    codigo: art.codigo || '',
+    nombre: art.nombre || `Artículo #${sol.id_articulo}`,
+    precio_venta: Number(art.precio_venta) || 0,
+    marca: art.marca || '',
+    color: art.color || '',
+    material: art.material || ''
+  }];
 };
 
 const crearSolicitudTraslado = async (req, res) => {
-  const { id_articulo, id_sucursal_origen, id_sucursal_destino, cantidad, motivo } = req.body;
+  const { id_articulo, id_sucursal_origen, id_sucursal_destino, cantidad, motivo, items } = req.body;
   const id_operador = req.usuario?.id_operador || req.user?.id_operador || 1;
 
-  if (!id_articulo || !id_sucursal_origen || !id_sucursal_destino) {
-    return res.status(400).json({ success: false, message: 'Artículo, sucursal origen y sucursal destino son obligatorios.' });
+  const listaItemsRaw = Array.isArray(items) && items.length > 0
+    ? items
+    : (id_articulo ? [{ id_articulo, cantidad: cantidad || 1 }] : []);
+
+  if (listaItemsRaw.length === 0 || !id_sucursal_origen || !id_sucursal_destino) {
+    return res.status(400).json({ success: false, message: 'Debe incluir al menos un artículo, sucursal origen y sucursal destino.' });
   }
 
   if (id_sucursal_origen === id_sucursal_destino) {
     return res.status(400).json({ success: false, message: 'La sucursal de origen y destino no pueden ser la misma.' });
   }
 
-  const cant = parseInt(cantidad) || 1;
-  if (cant <= 0) {
-    return res.status(400).json({ success: false, message: 'La cantidad debe ser mayor a 0.' });
+  // Agrupar cantidades si se repite el mismo artículo
+  const itemsMap = new Map();
+  for (const it of listaItemsRaw) {
+    const idArt = Number(it.id_articulo);
+    const cant = parseInt(it.cantidad, 10) || 0;
+    if (!idArt || cant <= 0) {
+      return res.status(400).json({ success: false, message: 'Todos los artículos deben tener ID válido y cantidad mayor a 0.' });
+    }
+    itemsMap.set(idArt, (itemsMap.get(idArt) || 0) + cant);
   }
+  const listaItems = Array.from(itemsMap.entries()).map(([idArt, cant]) => ({ id_articulo: idArt, cantidad: cant }));
+  const totalPiezas = listaItems.reduce((acc, it) => acc + it.cantidad, 0);
 
+  const conexion = await pool.getConnection();
   try {
-    // Validar que la sucursal de origen tenga stock suficiente
-    const [invRows] = await pool.query(
-      'SELECT stock_actual FROM inventario_sucursal WHERE id_articulo = ? AND id_sucursal = ?',
-      [id_articulo, id_sucursal_origen]
-    );
+    await asegurarTablaSolicitudes();
+    await conexion.beginTransaction();
 
-    const stockActual = invRows[0]?.stock_actual || 0;
-    if (stockActual < cant) {
-      return res.status(400).json({
-        success: false,
-        message: `La sucursal origen solo cuenta con ${stockActual} unidades disponibles.`
-      });
+    // Validar que la sucursal de origen tenga stock suficiente para todos los artículos
+    for (const it of listaItems) {
+      const [invRows] = await conexion.query(
+        'SELECT stock_actual FROM inventario_sucursal WHERE id_articulo = ? AND id_sucursal = ?',
+        [it.id_articulo, id_sucursal_origen]
+      );
+      const stockActual = invRows[0]?.stock_actual || 0;
+      if (stockActual < it.cantidad) {
+        await conexion.rollback();
+        return res.status(400).json({
+          success: false,
+          message: `La sucursal origen solo cuenta con ${stockActual} unidades disponibles del artículo #${it.id_articulo}.`
+        });
+      }
     }
 
     const folio = `TRAS-${Date.now().toString().slice(-6)}`;
 
-    const [result] = await pool.query(
+    const [result] = await conexion.query(
       `INSERT INTO solicitudes_traslado 
        (folio, id_articulo, id_sucursal_origen, id_sucursal_destino, cantidad, id_operador_solicita, motivo, estatus)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDIENTE')`,
-      [folio, id_articulo, id_sucursal_origen, id_sucursal_destino, cant, id_operador, motivo || null]
+      [folio, listaItems[0].id_articulo, id_sucursal_origen, id_sucursal_destino, totalPiezas, id_operador, motivo || null]
     );
+
+    const idSolicitud = result.insertId;
+    for (const it of listaItems) {
+      await conexion.query(
+        'INSERT INTO solicitudes_traslado_detalle (id_solicitud, id_articulo, cantidad) VALUES (?, ?, ?)',
+        [idSolicitud, it.id_articulo, it.cantidad]
+      );
+    }
+
+    await conexion.commit();
 
     res.status(201).json({
       success: true,
-      message: 'Solicitud de traslado enviada exitosamente.',
-      id_solicitud: result.insertId,
+      message: `Solicitud de traslado (${listaItems.length} artículo${listaItems.length > 1 ? 's' : ''}) enviada exitosamente.`,
+      id_solicitud: idSolicitud,
       folio
     });
   } catch (error) {
+    await conexion.rollback();
     console.error('Error al crear solicitud de traslado:', error);
     res.status(500).json({ success: false, message: 'Error al registrar solicitud de traslado.', detalle: error.message });
+  } finally {
+    conexion.release();
   }
 };
 
@@ -610,16 +710,53 @@ const obtenerSolicitudesTraslado = async (req, res) => {
       opMap[op.id_operador] = op.nombre_completo;
     });
 
+    const idsSolicitudes = solicitudes.map(s => s.id_solicitud);
+    const [detallesRows] = await pool.query(
+      `SELECT std.id_solicitud, std.id_articulo, std.cantidad,
+              COALESCE(a.codigo, '') AS codigo,
+              COALESCE(a.nombre, '') AS nombre,
+              COALESCE(a.precio_venta, 0) AS precio_venta,
+              COALESCE(det.marca, '') AS marca
+       FROM solicitudes_traslado_detalle std
+       LEFT JOIN articulos a ON std.id_articulo = a.id_articulo
+       LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+       WHERE std.id_solicitud IN (?)`,
+      [idsSolicitudes]
+    ).catch(() => [[]]);
+
+    const itemsPorSolicitud = {};
+    for (const d of (detallesRows || [])) {
+      if (!itemsPorSolicitud[d.id_solicitud]) itemsPorSolicitud[d.id_solicitud] = [];
+      itemsPorSolicitud[d.id_solicitud].push({
+        id_articulo: d.id_articulo,
+        cantidad: Number(d.cantidad) || 1,
+        codigo: d.codigo,
+        nombre: d.nombre,
+        precio_venta: Number(d.precio_venta) || 0,
+        marca: d.marca || ''
+      });
+    }
+
     const dataFinal = solicitudes.map(s => {
       const origId = String(s.id_sucursal_origen || '').trim();
       const destId = String(s.id_sucursal_destino || '').trim();
+      const itemsLista = itemsPorSolicitud[s.id_solicitud] || [{
+        id_articulo: s.id_articulo,
+        cantidad: Number(s.cantidad) || 1,
+        codigo: s.codigo_articulo || '',
+        nombre: s.nombre_articulo || `Artículo #${s.id_articulo}`,
+        precio_venta: Number(s.precio_venta) || 0,
+        marca: ''
+      }];
       return {
         ...s,
         precio_venta: Number(s.precio_venta) || 0,
+        items: itemsLista,
         sucursal_origen: sucMap[origId] || origId || 'Sucursal Origen',
         sucursal_destino: sucMap[destId] || destId || 'Sucursal Destino',
         operador_solicita: opMap[s.id_operador_solicita] || 'Operador',
-        operador_autoriza: opMap[s.id_operador_autoriza] || (s.id_operador_autoriza ? 'Operador' : '')
+        operador_autoriza: opMap[s.id_operador_autoriza] || (s.id_operador_autoriza ? 'Operador' : ''),
+        operador_recibe: opMap[s.id_operador_recibe] || (s.id_operador_recibe ? 'Operador' : '')
       };
     });
 
@@ -678,20 +815,23 @@ const responderSolicitudTraslado = async (req, res) => {
       return res.status(200).json({ success: true, message: 'Solicitud de traslado rechazada.' });
     }
 
-    // ACEPTAR: Descontar de la sucursal de origen y generar ficha de salida
-    const [resDescuento] = await conexion.execute(
-      `UPDATE inventario_sucursal 
-       SET stock_actual = stock_actual - ? 
-       WHERE id_articulo = ? AND id_sucursal = ? AND stock_actual >= ?`,
-      [sol.cantidad, sol.id_articulo, sol.id_sucursal_origen, sol.cantidad]
-    );
+    // ACEPTAR: Descontar todos los artículos de la sucursal de origen y generar ficha de salida
+    const items = await obtenerItemsDeSolicitud(conexion, sol);
+    for (const item of items) {
+      const [resDescuento] = await conexion.execute(
+        `UPDATE inventario_sucursal 
+         SET stock_actual = stock_actual - ? 
+         WHERE id_articulo = ? AND id_sucursal = ? AND stock_actual >= ?`,
+        [item.cantidad, item.id_articulo, sol.id_sucursal_origen, item.cantidad]
+      );
 
-    if (resDescuento.affectedRows === 0) {
-      await conexion.rollback();
-      return res.status(400).json({
-        success: false,
-        message: 'Stock insuficiente en la sucursal de origen para autorizar la salida.'
-      });
+      if (resDescuento.affectedRows === 0) {
+        await conexion.rollback();
+        return res.status(400).json({
+          success: false,
+          message: `Stock insuficiente en la sucursal de origen para "${item.nombre || item.id_articulo}".`
+        });
+      }
     }
 
     // Actualizar estatus a ACEPTADA
@@ -704,7 +844,7 @@ const responderSolicitudTraslado = async (req, res) => {
     await conexion.execute(
       `INSERT INTO audit_logs (id_usuario, accion, ruta_afectada, detalles)
        VALUES (?, 'FICHA_SALIDA_TRASLADO', '/api/inventario/solicitudes-traslado', ?)`,
-      [id_operador, `Salida autorizada de ${sol.cantidad} pzs de art. ID ${sol.id_articulo} de sucursal ${sol.id_sucursal_origen} hacia ${sol.id_sucursal_destino}. Folio: ${sol.folio}`]
+      [id_operador, `Salida autorizada (${items.length} artículo(s), ${sol.cantidad} pzs) de sucursal ${sol.id_sucursal_origen} hacia ${sol.id_sucursal_destino}. Folio: ${sol.folio}`]
     );
 
     await conexion.commit();
@@ -731,11 +871,12 @@ const responderSolicitudTraslado = async (req, res) => {
  * @param {import('express').Response} res - Respuesta de confirmación de ingreso a inventario.
  * @returns {Promise<void>}
  */
-const recibirSolicitudTraslado = async (req, res) => {
+const marcarEnCaminoTraslado = async (req, res) => {
   const { id } = req.params;
   const conexion = await pool.getConnection();
 
   try {
+    await asegurarTablaSolicitudes();
     await conexion.beginTransaction();
 
     const [solRows] = await conexion.query(
@@ -751,26 +892,70 @@ const recibirSolicitudTraslado = async (req, res) => {
     const sol = solRows[0];
     if (sol.estatus !== 'ACEPTADA') {
       await conexion.rollback();
-      return res.status(400).json({ success: false, message: 'Solo se pueden recibir solicitudes con estatus ACEPTADA.' });
+      return res.status(400).json({ success: false, message: `Solo se puede marcar En Camino una solicitud ACEPTADA (actual: ${sol.estatus}).` });
     }
 
-    // Aumentar en inventario de destino
-    const queryAumento = `
-      INSERT INTO inventario_sucursal (id_articulo, id_sucursal, stock_actual, stock_minimo)
-      VALUES (?, ?, ?, 5)
-      ON DUPLICATE KEY UPDATE stock_actual = stock_actual + ?
-    `;
-    await conexion.execute(queryAumento, [sol.id_articulo, sol.id_sucursal_destino, sol.cantidad, sol.cantidad]);
-
-    // Marcar como RECIBIDA
     await conexion.query(
-      "UPDATE solicitudes_traslado SET estatus = 'RECIBIDA', fecha_recepcion = NOW() WHERE id_solicitud = ?",
+      "UPDATE solicitudes_traslado SET estatus = 'EN_CAMINO' WHERE id_solicitud = ?",
       [id]
     );
 
     await conexion.commit();
+    return res.status(200).json({ success: true, message: 'Traslado marcado como EN CAMINO hacia la sucursal destino.' });
+  } catch (error) {
+    await conexion.rollback();
+    console.error('Error al marcar traslado en camino:', error);
+    return res.status(500).json({ success: false, message: 'Error interno al actualizar estatus.', detalle: error.message });
+  } finally {
+    conexion.release();
+  }
+};
 
-    res.status(200).json({ success: true, message: 'Producto recibido e ingresado al inventario de la sucursal destino.' });
+const recibirSolicitudTraslado = async (req, res) => {
+  const { id } = req.params;
+  const id_operador = req.usuario?.id_operador || req.user?.id_operador || 1;
+  const conexion = await pool.getConnection();
+
+  try {
+    await asegurarTablaSolicitudes();
+    await conexion.beginTransaction();
+
+    const [solRows] = await conexion.query(
+      'SELECT * FROM solicitudes_traslado WHERE id_solicitud = ? FOR UPDATE',
+      [id]
+    );
+
+    if (solRows.length === 0) {
+      await conexion.rollback();
+      return res.status(404).json({ success: false, message: 'Solicitud no encontrada.' });
+    }
+
+    const sol = solRows[0];
+    if (!['ACEPTADA', 'EN_CAMINO'].includes(sol.estatus)) {
+      await conexion.rollback();
+      return res.status(400).json({ success: false, message: 'Solo se pueden recibir solicitudes con estatus ACEPTADA o EN_CAMINO.' });
+    }
+
+    // Aumentar en inventario de destino para todos los artículos del traslado
+    const items = await obtenerItemsDeSolicitud(conexion, sol);
+    const queryAumento = `
+      INSERT INTO inventario_sucursal (id_articulo, id_sucursal, stock_actual, stock_minimo)
+      VALUES (?, ?, ?, 1)
+      ON DUPLICATE KEY UPDATE stock_actual = stock_actual + ?
+    `;
+    for (const item of items) {
+      await conexion.execute(queryAumento, [item.id_articulo, sol.id_sucursal_destino, item.cantidad, item.cantidad]);
+    }
+
+    // Marcar como RECIBIDA
+    await conexion.query(
+      "UPDATE solicitudes_traslado SET estatus = 'RECIBIDA', id_operador_recibe = ?, fecha_recepcion = NOW() WHERE id_solicitud = ?",
+      [id_operador, id]
+    );
+
+    await conexion.commit();
+
+    res.status(200).json({ success: true, message: 'Mercancía recibida e ingresada al inventario de la sucursal destino.' });
   } catch (error) {
     await conexion.rollback();
     console.error('Error al recibir traslado:', error);
@@ -780,77 +965,99 @@ const recibirSolicitudTraslado = async (req, res) => {
   }
 };
 
+const construirFichaTraslado = async (id) => {
+  await asegurarTablaSolicitudes();
+  const [rows] = await pool.query(
+    `SELECT 
+      st.id_solicitud,
+      st.folio,
+      st.id_articulo,
+      st.cantidad,
+      st.estatus,
+      st.motivo,
+      st.fecha_solicitud,
+      st.fecha_autorizacion,
+      st.fecha_recepcion,
+      st.id_sucursal_origen,
+      st.id_sucursal_destino,
+      st.id_operador_solicita,
+      st.id_operador_autoriza,
+      st.id_operador_recibe,
+      COALESCE(a.codigo, '') AS codigo,
+      COALESCE(a.nombre, '') AS nombre,
+      COALESCE(a.precio_venta, 0) AS precio_venta,
+      COALESCE(det.marca, '') AS marca,
+      COALESCE(det.color, '') AS color,
+      COALESCE(det.material, '') AS material
+     FROM solicitudes_traslado st
+     LEFT JOIN articulos a ON st.id_articulo = a.id_articulo
+     LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+     WHERE st.id_solicitud = ? OR st.folio = ?`,
+    [id, id]
+  );
+
+  if (rows.length === 0) return null;
+
+  const sol = rows[0];
+  const items = await obtenerItemsDeSolicitud(pool, sol);
+
+  const [sucursales] = await pool.query('SELECT id_sucursal, nombre, direccion, telefono FROM sucursales').catch(() => [[]]);
+  const sucMap = {};
+  (sucursales || []).forEach(s => {
+    sucMap[String(s.id_sucursal).trim()] = s;
+  });
+
+  const [operadores] = await pool.query('SELECT id_operador, nombre_completo FROM operadores').catch(() => [[]]);
+  const opMap = {};
+  (operadores || []).forEach(op => {
+    opMap[op.id_operador] = op.nombre_completo;
+  });
+
+  const orig = sucMap[String(sol.id_sucursal_origen).trim()] || {};
+  const dest = sucMap[String(sol.id_sucursal_destino).trim()] || {};
+
+  return {
+    ...sol,
+    items,
+    sucursal_origen_id: sol.id_sucursal_origen,
+    sucursal_origen_nombre: orig.nombre || sol.id_sucursal_origen,
+    sucursal_origen_direccion: orig.direccion || '',
+    sucursal_origen_telefono: orig.telefono || '',
+    sucursal_destino_id: sol.id_sucursal_destino,
+    sucursal_destino_nombre: dest.nombre || sol.id_sucursal_destino,
+    sucursal_destino_direccion: dest.direccion || '',
+    sucursal_destino_telefono: dest.telefono || '',
+    operador_solicita: opMap[sol.id_operador_solicita] || 'Operador',
+    operador_autoriza: opMap[sol.id_operador_autoriza] || (sol.id_operador_autoriza ? 'Operador' : ''),
+    operador_recibe: opMap[sol.id_operador_recibe] || (sol.id_operador_recibe ? 'Operador' : '')
+  };
+};
+
 const obtenerFichaSalida = async (req, res) => {
   const { id } = req.params;
-
   try {
-    await asegurarTablaSolicitudes();
-    const [rows] = await pool.query(
-      `SELECT 
-        st.id_solicitud,
-        st.folio,
-        st.cantidad,
-        st.estatus,
-        st.motivo,
-        st.fecha_solicitud,
-        st.fecha_autorizacion,
-        st.id_sucursal_origen,
-        st.id_sucursal_destino,
-        st.id_operador_solicita,
-        st.id_operador_autoriza,
-        COALESCE(a.id_articulo, 0) AS id_articulo,
-        COALESCE(a.codigo, '') AS codigo,
-        COALESCE(a.nombre, '') AS nombre,
-        COALESCE(a.precio_venta, 0) AS precio_venta,
-        COALESCE(det.marca, '') AS marca,
-        COALESCE(det.color, '') AS color,
-        COALESCE(det.material, '') AS material
-       FROM solicitudes_traslado st
-       LEFT JOIN articulos a ON st.id_articulo = a.id_articulo
-       LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
-       WHERE st.id_solicitud = ? OR st.folio = ?`,
-      [id, id]
-    );
-
-    if (rows.length === 0) {
+    const fichaFinal = await construirFichaTraslado(id);
+    if (!fichaFinal) {
       return res.status(404).json({ success: false, message: 'Ficha de salida no encontrada.' });
     }
-
-    const sol = rows[0];
-
-    const [sucursales] = await pool.query('SELECT id_sucursal, nombre, direccion, telefono FROM sucursales').catch(() => [[]]);
-    const sucMap = {};
-    (sucursales || []).forEach(s => {
-      sucMap[String(s.id_sucursal).trim()] = s;
-    });
-
-    const [operadores] = await pool.query('SELECT id_operador, nombre_completo FROM operadores').catch(() => [[]]);
-    const opMap = {};
-    (operadores || []).forEach(op => {
-      opMap[op.id_operador] = op.nombre_completo;
-    });
-
-    const orig = sucMap[String(sol.id_sucursal_origen).trim()] || {};
-    const dest = sucMap[String(sol.id_sucursal_destino).trim()] || {};
-
-    const fichaFinal = {
-      ...sol,
-      sucursal_origen_id: sol.id_sucursal_origen,
-      sucursal_origen_nombre: orig.nombre || sol.id_sucursal_origen,
-      sucursal_origen_direccion: orig.direccion || '',
-      sucursal_origen_telefono: orig.telefono || '',
-      sucursal_destino_id: sol.id_sucursal_destino,
-      sucursal_destino_nombre: dest.nombre || sol.id_sucursal_destino,
-      sucursal_destino_direccion: dest.direccion || '',
-      sucursal_destino_telefono: dest.telefono || '',
-      operador_solicita: opMap[sol.id_operador_solicita] || 'Operador',
-      operador_autoriza: opMap[sol.id_operador_autoriza] || (sol.id_operador_autoriza ? 'Operador' : '')
-    };
-
     res.status(200).json({ success: true, data: fichaFinal });
   } catch (error) {
     console.error('Error al obtener ficha de salida:', error);
     res.status(500).json({ success: false, message: 'Error al consultar la ficha de salida.', detalle: error.message });
+  }
+};
+
+const obtenerFichaEntrada = async (req, res) => {
+  const { id } = req.params;
+  try {
+    const fichaFinal = await construirFichaTraslado(id);
+    if (!fichaFinal) {
+      return res.status(404).json({ success: false, message: 'Ficha de entrada no encontrada.' });
+    }
+    res.status(200).json({ success: true, data: fichaFinal });
+  } catch (error) {
+    console.error('Error al obtener ficha de entrada:', error);
+    res.status(500).json({ success: false, message: 'Error al consultar la ficha de entrada.', detalle: error.message });
   }
 };
 
@@ -867,6 +1074,8 @@ module.exports = {
   crearSolicitudTraslado,
   obtenerSolicitudesTraslado,
   responderSolicitudTraslado,
+  marcarEnCaminoTraslado,
   recibirSolicitudTraslado,
-  obtenerFichaSalida
+  obtenerFichaSalida,
+  obtenerFichaEntrada
 };
