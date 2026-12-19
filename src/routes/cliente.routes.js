@@ -12,6 +12,7 @@ router.use(verifyToken);
 // ==========================================
 
 // Búsqueda en tiempo real (Buscador del Mostrador y Gabinete)
+router.get('/', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJA', 'CAJER@', 'FACTURADOR@', 'Optometrista', 'OPTOMETRISTA']), clienteController.obtenerClientes);
 router.get('/buscar', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'CAJER@', 'FACTURADOR@', 'Optometrista', 'OPTOMETRISTA']), clienteController.buscarClientes);
 
 // Impresión / Reimpresión de Receta Médica Optométrica (restringido exclusivamente a OPTOMETRISTA)
