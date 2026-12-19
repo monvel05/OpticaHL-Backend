@@ -13,7 +13,25 @@ const normalizarPrefijo = (prefijo, nombreFallback = '') => {
   return combinado;
 };
 
+const obtenerMenorIdDisponible = async (db, tabla, columnaId) => {
+  const [rows] = await db.query(`SELECT ${columnaId} AS id FROM ${tabla} ORDER BY ${columnaId} ASC`).catch(() => [[]]);
+  let esperado = 1;
+  for (const r of (rows || [])) {
+    const id = Number(r.id);
+    if (id === esperado) {
+      esperado++;
+    } else if (id > esperado) {
+      break;
+    }
+  }
+  return esperado;
+};
+
+let tablaMarcasInicializada = false;
+
 const asegurarTablaMarcas = async () => {
+  if (tablaMarcasInicializada) return;
+
   const ddl = `
     CREATE TABLE IF NOT EXISTS marcas (
       id_marca INT AUTO_INCREMENT PRIMARY KEY,
@@ -42,20 +60,30 @@ const asegurarTablaMarcas = async () => {
     ALTER TABLE marcas CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   `).catch(err => console.warn('Aviso convertir collation marcas:', err.message));
 
-  // Marcas por defecto mínimas (Varias Marcas reemplaza a Genérica / Económica)
+  // Desactivar marca anterior obsoleta
   await pool.query(`
     UPDATE marcas SET activo = 0 WHERE nombre = 'Genérica / Económica'
   `).catch(() => {});
 
-  await pool.query(`
-    INSERT IGNORE INTO marcas (nombre, prefijo_codigo, id_proveedor, descripcion, activo) VALUES
-    ('Ray-Ban', 'RAY', 1, 'Armazones oftálmicos y sol', 1),
-    ('Oakley', 'OAK', 1, 'Armazones deportivos y sol', 1),
-    ('Vogue', 'VOG', 1, 'Armazones de moda', 1),
-    ('Prada', 'PRA', 1, 'Armazones premium', 1),
-    ('Carrera', 'CAR', 1, 'Armazones clásicos', 1),
-    ('Varias Marcas', 'VAR', 1, 'Marcas diversas y líneas generales', 1)
-  `).catch(() => {});
+  // Insertar marcas por defecto solo si no existen (evita quemar AUTO_INCREMENT con INSERT IGNORE)
+  const marcasBase = [
+    ['Ray-Ban', 'RAY', 1, 'Armazones oftálmicos y sol'],
+    ['Oakley', 'OAK', 1, 'Armazones deportivos y sol'],
+    ['Vogue', 'VOG', 1, 'Armazones de moda'],
+    ['Prada', 'PRA', 1, 'Armazones premium'],
+    ['Carrera', 'CAR', 1, 'Armazones clásicos'],
+    ['Varias Marcas', 'VAR', 1, 'Marcas diversas y líneas generales']
+  ];
+  for (const [nom, pref, idProv, desc] of marcasBase) {
+    const [ex] = await pool.query('SELECT id_marca FROM marcas WHERE LOWER(nombre) = LOWER(?) LIMIT 1', [nom]).catch(() => [[]]);
+    if (!ex || ex.length === 0) {
+      const idDisponible = await obtenerMenorIdDisponible(pool, 'marcas', 'id_marca');
+      await pool.query(
+        'INSERT INTO marcas (id_marca, nombre, prefijo_codigo, id_proveedor, descripcion, activo) VALUES (?, ?, ?, ?, ?, 1)',
+        [idDisponible, nom, pref, idProv, desc]
+      ).catch(() => {});
+    }
+  }
 
   // Rellenar prefijo_codigo faltante en marcas existentes
   const [sinPrefijo] = await pool.query("SELECT id_marca, nombre FROM marcas WHERE prefijo_codigo IS NULL OR TRIM(prefijo_codigo) = ''").catch(() => [[]]);
@@ -63,13 +91,26 @@ const asegurarTablaMarcas = async () => {
     await pool.query('UPDATE marcas SET prefijo_codigo = ? WHERE id_marca = ?', [normalizarPrefijo('', m.nombre), m.id_marca]).catch(() => {});
   }
 
-  // Migrar marcas existentes de articulo_detalle si las hay (forzando collation seguro)
-  await pool.query(`
-    INSERT IGNORE INTO marcas (nombre, id_proveedor, activo)
-    SELECT DISTINCT TRIM(marca) COLLATE utf8mb4_unicode_ci, 1, 1 
-    FROM articulo_detalle 
-    WHERE marca IS NOT NULL AND TRIM(marca) != '' AND TRIM(marca) != 'Sin Marca' AND TRIM(marca) != 'Sin marca'
-  `).catch(() => {});
+  // Migrar marcas existentes de articulo_detalle solo si no existen en marcas
+  const [marcasDetalle] = await pool.query(`
+    SELECT DISTINCT TRIM(ad.marca) AS marca
+    FROM articulo_detalle ad
+    WHERE ad.marca IS NOT NULL
+      AND TRIM(ad.marca) != ''
+      AND LOWER(TRIM(ad.marca)) NOT IN ('sin marca', 'mano de obra', 'genérica / económica')
+      AND NOT EXISTS (
+        SELECT 1 FROM marcas m WHERE LOWER(m.nombre) = LOWER(TRIM(ad.marca) COLLATE utf8mb4_unicode_ci)
+      )
+  `).catch(() => [[]]);
+  for (const row of (marcasDetalle || [])) {
+    const idDisponible = await obtenerMenorIdDisponible(pool, 'marcas', 'id_marca');
+    await pool.query(
+      'INSERT INTO marcas (id_marca, nombre, prefijo_codigo, id_proveedor, activo) VALUES (?, ?, ?, 1, 1)',
+      [idDisponible, row.marca, normalizarPrefijo('', row.marca)]
+    ).catch(() => {});
+  }
+
+  tablaMarcasInicializada = true;
 };
 
 // ==========================================
@@ -172,16 +213,17 @@ const crearMarca = async (req, res) => {
       });
     }
 
-    const [result] = await pool.query(
-      'INSERT INTO marcas (nombre, prefijo_codigo, id_proveedor, descripcion, activo) VALUES (?, ?, ?, ?, 1)',
-      [nombreLimpio, prefijoLimpio, idProv, desc]
+    const idDisponible = await obtenerMenorIdDisponible(pool, 'marcas', 'id_marca');
+    await pool.query(
+      'INSERT INTO marcas (id_marca, nombre, prefijo_codigo, id_proveedor, descripcion, activo) VALUES (?, ?, ?, ?, ?, 1)',
+      [idDisponible, nombreLimpio, prefijoLimpio, idProv, desc]
     );
 
     return res.status(201).json({
       success: true,
       message: 'Marca creada exitosamente.',
       datos: {
-        id_marca: result.insertId,
+        id_marca: idDisponible,
         nombre: nombreLimpio,
         prefijo_codigo: prefijoLimpio,
         id_proveedor: idProv,

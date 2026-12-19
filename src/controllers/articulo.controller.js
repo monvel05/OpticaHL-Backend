@@ -42,16 +42,19 @@ const calcularSiguienteCodigo = async (db, opts = {}) => {
     [`${prefijo}-%`]
   ).catch(() => [[]]);
 
-  let maxNum = 0;
+  const usados = new Set();
   const regex = new RegExp(`^${prefijo}-(\\d+)$`, 'i');
   for (const r of (rows || [])) {
     const m = String(r.codigo || '').match(regex);
     if (m) {
       const n = parseInt(m[1], 10);
-      if (n > maxNum) maxNum = n;
+      if (n > 0) usados.add(n);
     }
   }
-  const siguiente = maxNum + 1;
+  let siguiente = 1;
+  while (usados.has(siguiente)) {
+    siguiente++;
+  }
   return {
     prefijo,
     siguiente_numero: siguiente,
