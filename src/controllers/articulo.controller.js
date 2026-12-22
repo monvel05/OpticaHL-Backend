@@ -10,6 +10,38 @@ const pool = require("../config/db");
  * @param {import('express').Response} res - Respuesta con el `id_articulo` creado.
  * @returns {Promise<void>}
  */
+const CLAVES_SAT_CATEGORIA = {
+  ARMAZON: '42142901',
+  Z: '42142901',
+  MICA: '42142902',
+  S: '42142902',
+  ACCESORIO: '42142904',
+  A: '42142904',
+  SERVICIO: '42142900',
+  LENTE_CONTACTO: '42142913',
+  LC: '42142913'
+};
+
+const obtenerClaveSatPorCategoria = (categoria) => {
+  const cat = String(categoria || '').toUpperCase().trim();
+  return CLAVES_SAT_CATEGORIA[cat] || '42142901';
+};
+
+let columnaSatVerificada = false;
+const asegurarColumnaClaveSat = async () => {
+  if (columnaSatVerificada) return;
+  const [cols] = await pool.query("SHOW COLUMNS FROM articulos LIKE 'clave_prod_serv'").catch(() => [[]]);
+  if (!cols || cols.length === 0) {
+    await pool.query('ALTER TABLE articulos ADD COLUMN clave_prod_serv VARCHAR(15) NULL AFTER categoria').catch(() => {});
+  }
+  columnaSatVerificada = true;
+};
+
+const usuarioPuedeEditarSat = (req) => {
+  const roles = (req.user?.roles || req.usuario?.roles || []).map(r => String(r).toUpperCase());
+  return roles.some(r => r.includes('ADMIN') || r.includes('CONTADOR'));
+};
+
 const resolverPrefijoCodigo = async (db, { id_marca, marca, prefijo, categoria }) => {
   if (prefijo && String(prefijo).trim()) {
     return String(prefijo).toUpperCase().replace(/[^A-Z0-9]/g, '').padEnd(3, 'X').slice(0, 3);
@@ -79,7 +111,7 @@ const obtenerSiguienteCodigo = async (req, res) => {
 
 const crearArticulo = async (req, res) => {
   const { 
-    codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad,
+    codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad, clave_prod_serv,
     marca, id_marca, prefijo_codigo, color, material, estilo, puente, diagonal, base, 
     id_sucursal, stock_inicial, stock_minimo, stocks_sucursales,
     creado_por 
@@ -90,6 +122,10 @@ const crearArticulo = async (req, res) => {
     : null;
   const safeNombre = nombre || null;
   const safeCategoria = categoria || 'GENERAL';
+  const defaultClaveSat = obtenerClaveSatPorCategoria(safeCategoria);
+  const safeClaveSat = (usuarioPuedeEditarSat(req) && clave_prod_serv && String(clave_prod_serv).trim())
+    ? String(clave_prod_serv).trim()
+    : defaultClaveSat;
   let safeIdProveedor = (id_proveedor !== undefined && id_proveedor !== null) ? Number(id_proveedor) : null;
   const safeCosto = Number(costo) || 0.00;
   const safePrecioVenta = Number(precio_venta) || 0.00;
@@ -108,6 +144,7 @@ const crearArticulo = async (req, res) => {
   const safeStockInicial = Number(stock_inicial) || 0;
   const safeStockMinimo = (stock_minimo !== undefined && stock_minimo !== null && stock_minimo !== '') ? Number(stock_minimo) : 1;
 
+  await asegurarColumnaClaveSat();
   const conexion = await pool.getConnection();
 
   try {
@@ -168,13 +205,14 @@ const crearArticulo = async (req, res) => {
     }
 
     const queryArticulo = `
-            INSERT INTO articulos (codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad, creado_por)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO articulos (codigo, nombre, categoria, clave_prod_serv, id_proveedor, costo, precio_venta, unidad, creado_por)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `;
     const [resultArticulo] = await conexion.execute(queryArticulo, [
       safeCodigo,
       safeNombre,
       safeCategoria,
+      safeClaveSat,
       safeIdProveedor,
       safeCosto,
       safePrecioVenta,
@@ -261,7 +299,7 @@ const obtenerArticulos = async (req, res) => {
   try {
     let query = `
             SELECT 
-                a.id_articulo, a.codigo, a.nombre, a.categoria, a.precio_venta, a.costo,
+                a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo,
                 d.marca, d.color, d.material, d.estilo,
                 COALESCE(i.stock_actual, 0) as stock_actual, 
                 COALESCE(i.stock_minimo, 1) as stock_minimo
@@ -302,13 +340,16 @@ const obtenerArticulos = async (req, res) => {
 const actualizarArticulo = async (req, res) => {
   const { id_articulo } = req.params;
   const { 
-    codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad,
+    codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad, clave_prod_serv,
     marca, id_marca, prefijo_codigo, color, material, estilo, puente, diagonal, base,
     id_sucursal, stock_inicial, stock_minimo, stocks_sucursales
   } = req.body;
 
   let safeCodigo = (codigo && String(codigo).trim() !== '' && String(codigo).toUpperCase() !== 'AUTO')
     ? String(codigo).trim().toUpperCase()
+    : null;
+  const safeClaveSat = (usuarioPuedeEditarSat(req) && clave_prod_serv && String(clave_prod_serv).trim())
+    ? String(clave_prod_serv).trim()
     : null;
   const safeIdProveedor = (id_proveedor !== undefined && id_proveedor !== null && id_proveedor !== '') ? Number(id_proveedor) : null;
   const safeUnidad = unidad || 'H87';
@@ -320,6 +361,7 @@ const actualizarArticulo = async (req, res) => {
   const safeDiagonal = (diagonal !== undefined && diagonal !== null && diagonal !== '') ? Number(diagonal) : 0;
   const safeBase = base || null;
 
+  await asegurarColumnaClaveSat();
   const conexion = await pool.getConnection();
 
   try {
@@ -332,13 +374,14 @@ const actualizarArticulo = async (req, res) => {
 
     const queryArticulo = `
             UPDATE articulos 
-            SET codigo = COALESCE(?, codigo), nombre = ?, categoria = ?, id_proveedor = COALESCE(?, id_proveedor), costo = ?, precio_venta = ?, unidad = ?
+            SET codigo = COALESCE(?, codigo), nombre = ?, categoria = ?, clave_prod_serv = COALESCE(?, clave_prod_serv), id_proveedor = COALESCE(?, id_proveedor), costo = ?, precio_venta = ?, unidad = ?
             WHERE id_articulo = ?
         `;
     await conexion.execute(queryArticulo, [
       safeCodigo,
       nombre,
       categoria,
+      safeClaveSat,
       safeIdProveedor,
       costo,
       precio_venta,

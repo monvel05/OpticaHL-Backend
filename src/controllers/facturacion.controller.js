@@ -15,6 +15,33 @@ const {
 
 const TASA_IVA = 0.16;
 
+const CLAVES_SAT_POR_CATEGORIA = {
+  ARMAZON: '42142901',
+  Z: '42142901',
+  MICA: '42142902',
+  S: '42142902',
+  ACCESORIO: '42142904',
+  A: '42142904',
+  SERVICIO: '42142900',
+  LENTE_CONTACTO: '42142913',
+  LC: '42142913'
+};
+
+const obtenerClaveSatPorCategoria = (categoria) => {
+  const cat = String(categoria || '').toUpperCase().trim();
+  return CLAVES_SAT_POR_CATEGORIA[cat] || '42142901';
+};
+
+let columnaSatFactVerificada = false;
+const asegurarColumnaSatFact = async () => {
+  if (columnaSatFactVerificada) return;
+  const [cols] = await pool.query("SHOW COLUMNS FROM articulos LIKE 'clave_prod_serv'").catch(() => [[]]);
+  if (!cols || cols.length === 0) {
+    await pool.query('ALTER TABLE articulos ADD COLUMN clave_prod_serv VARCHAR(15) NULL AFTER categoria').catch(() => {});
+  }
+  columnaSatFactVerificada = true;
+};
+
 /**
  * @function obtenerOrdenesParaFacturar
  * @description Obtiene órdenes de compra disponibles para facturación
@@ -86,8 +113,9 @@ const obtenerDetallesOrdenes = async (req, res) => {
     }
 
     // 2. Obtener los conceptos/detalles de todas las órdenes seleccionadas
+    await asegurarColumnaSatFact();
     const [detallesRows] = await pool.query(
-      `SELECT dv.folio_orden, dv.id_articulo, dv.cantidad, dv.precio_unitario, a.nombre, a.codigo, a.unidad
+      `SELECT dv.folio_orden, dv.id_articulo, dv.cantidad, dv.precio_unitario, a.nombre, a.codigo, a.unidad, a.categoria, a.clave_prod_serv
        FROM detalle_venta dv 
        JOIN articulos a ON dv.id_articulo = a.id_articulo 
        WHERE dv.folio_orden IN (?)`,
@@ -105,7 +133,7 @@ const obtenerDetallesOrdenes = async (req, res) => {
         cantidad: d.cantidad || 1,
         valorUnitario: parseFloat(subtotalConcepto.toFixed(4)),
         precioPublico: precioUnitario,
-        claveProdServ: '42142901', // Anteojos / Armazón (SAT)
+        claveProdServ: d.clave_prod_serv || obtenerClaveSatPorCategoria(d.categoria),
         claveUnidad: d.unidad || 'H87', // H87 = Pieza
         descuento: 0,
         objImp: '02'
@@ -234,8 +262,9 @@ const timbrarFactura = async (req, res) => {
       });
     } else if (foliosArray.length > 0) {
       // Cargar los productos reales de las órdenes seleccionadas
+      await asegurarColumnaSatFact();
       const [detalles] = await connection.query(
-        `SELECT d.id_articulo, d.cantidad, d.precio_unitario, a.nombre, a.codigo, a.unidad 
+        `SELECT d.id_articulo, d.cantidad, d.precio_unitario, a.nombre, a.codigo, a.unidad, a.categoria, a.clave_prod_serv
          FROM detalle_venta d JOIN articulos a ON d.id_articulo = a.id_articulo WHERE d.folio_orden IN (?)`,
         [foliosArray]
       );
@@ -246,7 +275,7 @@ const timbrarFactura = async (req, res) => {
         const imp = cant * valUnitSinIva;
         return {
           NoIdentificacion: d.codigo || `ART-${d.id_articulo}`,
-          ClaveProdServ: '42142901',
+          ClaveProdServ: d.clave_prod_serv || obtenerClaveSatPorCategoria(d.categoria),
           ClaveUnidad: d.unidad || 'H87',
           Cantidad: cant,
           Descripcion: d.nombre,
@@ -697,6 +726,63 @@ const descargarPDF = async (req, res) => {
   }
 };
 
+/**
+ * Lista los productos activos con su Clave SAT actual (para gestión de Contador/Admin).
+ * @route GET /api/facturacion/productos-sat
+ */
+const obtenerProductosSat = async (req, res) => {
+  const { busqueda } = req.query;
+  try {
+    await asegurarColumnaSatFact();
+    let sql = `
+      SELECT a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv,
+             COALESCE(det.marca, '') AS marca
+      FROM articulos a
+      LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+      WHERE a.activo = 1
+    `;
+    const params = [];
+    if (busqueda && String(busqueda).trim() !== '') {
+      sql += ' AND (a.codigo LIKE ? OR a.nombre LIKE ? OR a.categoria LIKE ? OR det.marca LIKE ?)';
+      const t = `%${String(busqueda).trim()}%`;
+      params.push(t, t, t, t);
+    }
+    sql += ' ORDER BY a.id_articulo DESC LIMIT 150';
+    const [rows] = await pool.query(sql, params);
+    const datos = (rows || []).map(r => ({
+      ...r,
+      clave_prod_serv: r.clave_prod_serv || obtenerClaveSatPorCategoria(r.categoria)
+    }));
+    return res.status(200).json({ exito: true, datos });
+  } catch (error) {
+    console.error('Error al consultar productos SAT:', error);
+    return res.status(500).json({ exito: false, mensaje: 'Error al consultar claves SAT de productos.' });
+  }
+};
+
+/**
+ * Actualiza la clave SAT (clave_prod_serv) de un producto (solo Administrador/Contador).
+ * @route PUT /api/facturacion/productos-sat/:id_articulo
+ */
+const actualizarClaveSatProducto = async (req, res) => {
+  const { id_articulo } = req.params;
+  const { clave_prod_serv } = req.body;
+  if (!clave_prod_serv || !/^\d{6,10}$/.test(String(clave_prod_serv).trim())) {
+    return res.status(400).json({ exito: false, mensaje: 'Clave SAT inválida (debe tener de 6 a 10 dígitos).' });
+  }
+  try {
+    await asegurarColumnaSatFact();
+    await pool.query(
+      'UPDATE articulos SET clave_prod_serv = ? WHERE id_articulo = ?',
+      [String(clave_prod_serv).trim(), Number(id_articulo)]
+    );
+    return res.status(200).json({ exito: true, mensaje: 'Clave SAT actualizada correctamente.' });
+  } catch (error) {
+    console.error('Error al actualizar clave SAT:', error);
+    return res.status(500).json({ exito: false, mensaje: 'Error al actualizar la clave SAT del producto.' });
+  }
+};
+
 module.exports = {
   obtenerOrdenesParaFacturar,
   obtenerDetallesOrdenes,
@@ -704,5 +790,7 @@ module.exports = {
   obtenerFacturasConFiltros,
   cancelarFactura,
   descargarXML,
-  descargarPDF
+  descargarPDF,
+  obtenerProductosSat,
+  actualizarClaveSatProducto
 };

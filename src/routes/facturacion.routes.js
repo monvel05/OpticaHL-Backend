@@ -18,6 +18,10 @@ router.post('/timbrar', checkRole(['ADMINISTRADOR', 'CONTADOR', 'CAJA', 'CAJER@'
 // Ruta para obtener facturas con filtros y búsqueda
 router.get('/obtenerFacturas', checkRole(['ADMINISTRADOR', 'CONTADOR', 'CAJA', 'CAJER@', 'MOSTRADOR']), facturacionController.obtenerFacturasConFiltros);
 
+// Catálogo de Claves SAT por producto (Solo Administrador y Contador)
+router.get('/productos-sat', checkRole(['ADMINISTRADOR', 'CONTADOR']), facturacionController.obtenerProductosSat);
+router.put('/productos-sat/:id_articulo', checkRole(['ADMINISTRADOR', 'CONTADOR']), facturacionController.actualizarClaveSatProducto);
+
 // Ruta para cancelar una factura 
 router.put('/:num_factura/cancelar', checkRole(['ADMINISTRADOR', 'CONTADOR', 'CAJA']), facturacionController.cancelarFactura);
 

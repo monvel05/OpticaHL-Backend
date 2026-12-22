@@ -243,10 +243,10 @@ const obtenerInventarioGeneral = async (req, res) => {
     if (esTodas) {
       query = `
         SELECT 
-            a.id_articulo, a.codigo, a.nombre, a.categoria, a.precio_venta, a.costo,
+            a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo,
             IFNULL(SUM(CASE WHEN s.id_sucursal IS NOT NULL THEN inv.stock_actual ELSE 0 END), 0) AS stock_actual, 
             IFNULL(MIN(inv.stock_minimo), 1) AS stock_minimo, 
-            det.marca, det.color, det.material, det.estilo
+            det.marca, det.color, det.material, det.estilo, det.base
         FROM articulos a
         LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo
         LEFT JOIN sucursales s ON inv.id_sucursal = s.id_sucursal AND s.activo = 1
@@ -256,10 +256,10 @@ const obtenerInventarioGeneral = async (req, res) => {
     } else {
       query = `
         SELECT 
-            a.id_articulo, a.codigo, a.nombre, a.categoria, a.precio_venta, a.costo,
+            a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo,
             IFNULL(inv.stock_actual, 0) AS stock_actual, 
             IFNULL(inv.stock_minimo, 1) AS stock_minimo, 
-            det.marca, det.color, det.material, det.estilo
+            det.marca, det.color, det.material, det.estilo, det.base
         FROM articulos a
         LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo AND inv.id_sucursal = ?
         LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
@@ -271,8 +271,10 @@ const obtenerInventarioGeneral = async (req, res) => {
     if (categoria && categoria !== "sucursales") {
       if (categoria === "Z" || categoria === "ARMAZON") {
         query += ` AND (a.categoria = 'Z' OR UPPER(a.categoria) LIKE '%ARMAZON%')`;
+      } else if (categoria === "LENTE_CONTACTO" || categoria === "LC") {
+        query += ` AND (UPPER(a.categoria) = 'LENTE_CONTACTO' OR UPPER(a.categoria) LIKE '%CONTACTO%')`;
       } else if (categoria === "S" || categoria === "MICA") {
-        query += ` AND (a.categoria = 'S' OR UPPER(a.categoria) LIKE '%MICA%' OR UPPER(a.categoria) LIKE '%CRISTAL%' OR UPPER(a.categoria) LIKE '%LENTE%')`;
+        query += ` AND (a.categoria = 'S' OR UPPER(a.categoria) LIKE '%MICA%' OR UPPER(a.categoria) LIKE '%CRISTAL%' OR (UPPER(a.categoria) LIKE '%LENTE%' AND UPPER(a.categoria) NOT LIKE '%CONTACTO%'))`;
       } else if (categoria === "A" || categoria === "ACCESORIO") {
         query += ` AND (a.categoria = 'A' OR UPPER(a.categoria) LIKE '%ACCESORIO%')`;
       } else if (categoria === "SERVICIO") {
@@ -280,7 +282,7 @@ const obtenerInventarioGeneral = async (req, res) => {
       }
     }
 
-    query += ` GROUP BY a.id_articulo, a.codigo, a.nombre, a.categoria, a.precio_venta, a.costo, det.marca, det.color, det.material, det.estilo ORDER BY a.id_articulo DESC LIMIT ? OFFSET ?`;
+    query += ` GROUP BY a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo, det.marca, det.color, det.material, det.estilo, det.base ORDER BY a.id_articulo DESC LIMIT ? OFFSET ?`;
     queryParams.push(limit, offset);
 
     const [articulos] = await pool.query(query, queryParams);
