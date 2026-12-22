@@ -93,15 +93,8 @@ exports.obtenerGarantias = async (req, res) => {
       : resolverSucursalOperativa(req, id_sucursal);
 
     let query = `
-      SELECT g.*,
-             c.nombre_completo AS cliente_nombre,
-             c.telefono AS cliente_telefono,
-             s.nombre AS sucursal_nombre,
-             op.nombre_completo AS operador_nombre
+      SELECT g.*
       FROM garantias g
-      LEFT JOIN clientes c ON g.id_cliente = c.id_cliente
-      LEFT JOIN sucursales s ON g.id_sucursal = s.id_sucursal
-      LEFT JOIN operadores op ON g.id_operador = op.id_operador
       WHERE 1=1
     `;
     const params = [];
@@ -116,14 +109,41 @@ exports.obtenerGarantias = async (req, res) => {
     }
     if (q && String(q).trim()) {
       const like = `%${String(q).trim()}%`;
-      query += ' AND (g.folio_garantia LIKE ? OR g.folio_orden LIKE ? OR c.nombre_completo LIKE ? OR g.descripcion_producto LIKE ? OR g.motivo LIKE ?)';
-      params.push(like, like, like, like, like);
+      query += ' AND (g.folio_garantia LIKE ? OR g.folio_orden LIKE ? OR g.descripcion_producto LIKE ? OR g.motivo LIKE ?)';
+      params.push(like, like, like, like);
     }
 
     query += ' ORDER BY g.fecha_creacion DESC LIMIT 200';
 
     const [rows] = await pool.query(query, params);
-    res.status(200).json({ success: true, data: rows });
+    if (!rows || rows.length === 0) {
+      return res.status(200).json({ success: true, data: [] });
+    }
+
+    // Mapeo seguro en memoria para evitar errores de intercalación (collation) entre tablas
+    const [sucursales] = await pool.query('SELECT id_sucursal, nombre FROM sucursales').catch(() => [[]]);
+    const [clientes] = await pool.query('SELECT id_cliente, nombre_completo, telefono FROM clientes').catch(() => [[]]);
+    const [operadores] = await pool.query('SELECT id_operador, nombre_completo FROM operadores').catch(() => [[]]);
+
+    const sucMap = {};
+    (sucursales || []).forEach(s => { sucMap[String(s.id_sucursal).trim()] = s.nombre; });
+    const cliMap = {};
+    (clientes || []).forEach(c => { cliMap[Number(c.id_cliente)] = c; });
+    const opMap = {};
+    (operadores || []).forEach(o => { opMap[Number(o.id_operador)] = o.nombre_completo; });
+
+    const data = rows.map(g => {
+      const cli = g.id_cliente ? cliMap[Number(g.id_cliente)] : null;
+      return {
+        ...g,
+        cliente_nombre: cli?.nombre_completo || null,
+        cliente_telefono: cli?.telefono || null,
+        sucursal_nombre: sucMap[String(g.id_sucursal || '').trim()] || g.id_sucursal,
+        operador_nombre: g.id_operador ? (opMap[Number(g.id_operador)] || null) : null
+      };
+    });
+
+    res.status(200).json({ success: true, data });
   } catch (error) {
     console.error('[Garantias] Error al listar:', error);
     res.status(500).json({ success: false, message: 'Error al obtener garantías.', detalle: error.message });

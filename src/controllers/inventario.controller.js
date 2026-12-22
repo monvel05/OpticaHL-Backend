@@ -1162,10 +1162,8 @@ const obtenerKardexArticulo = async (req, res) => {
     await asegurarTablaKardex();
     let query = `
       SELECT k.*,
-             s.nombre AS sucursal_nombre,
              op.nombre_completo AS operador_nombre
       FROM inventario_kardex k
-      LEFT JOIN sucursales s ON k.id_sucursal = s.id_sucursal
       LEFT JOIN operadores op ON k.id_operador = op.id_operador
       WHERE k.id_articulo = ?
     `;
@@ -1178,7 +1176,14 @@ const obtenerKardexArticulo = async (req, res) => {
 
     query += ' ORDER BY k.fecha_movimiento DESC, k.id_movimiento DESC LIMIT 150';
     const [rows] = await pool.query(query, params);
-    res.status(200).json({ success: true, data: rows });
+    const [sucursales] = await pool.query('SELECT id_sucursal, nombre FROM sucursales').catch(() => [[]]);
+    const sucMap = {};
+    (sucursales || []).forEach(s => { sucMap[String(s.id_sucursal).trim()] = s.nombre; });
+    const data = rows.map(r => ({
+      ...r,
+      sucursal_nombre: sucMap[String(r.id_sucursal || '').trim()] || r.id_sucursal
+    }));
+    res.status(200).json({ success: true, data });
   } catch (error) {
     console.error('Error al consultar kardex:', error);
     res.status(500).json({ success: false, message: 'Error al consultar historial de movimientos.', detalle: error.message });
@@ -1196,7 +1201,6 @@ const obtenerAlertasCaducidad = async (req, res) => {
     let query = `
       SELECT l.*,
              a.codigo, a.nombre AS nombre_articulo, a.categoria,
-             s.nombre AS sucursal_nombre,
              DATEDIFF(l.fecha_caducidad, CURDATE()) AS dias_restantes,
              CASE
                WHEN l.fecha_caducidad < CURDATE() THEN 'CADUCADO'
@@ -1205,7 +1209,6 @@ const obtenerAlertasCaducidad = async (req, res) => {
              END AS estado_caducidad
       FROM inventario_lotes l
       JOIN articulos a ON l.id_articulo = a.id_articulo AND a.activo = 1
-      LEFT JOIN sucursales s ON l.id_sucursal = s.id_sucursal
       WHERE l.activo = 1 AND l.cantidad > 0
         AND l.fecha_caducidad <= DATE_ADD(CURDATE(), INTERVAL ? MONTH)
     `;
@@ -1216,7 +1219,14 @@ const obtenerAlertasCaducidad = async (req, res) => {
     }
     query += ' ORDER BY l.fecha_caducidad ASC';
     const [rows] = await pool.query(query, params);
-    res.status(200).json({ success: true, data: rows });
+    const [sucursales] = await pool.query('SELECT id_sucursal, nombre FROM sucursales').catch(() => [[]]);
+    const sucMap = {};
+    (sucursales || []).forEach(s => { sucMap[String(s.id_sucursal).trim()] = s.nombre; });
+    const data = rows.map(r => ({
+      ...r,
+      sucursal_nombre: sucMap[String(r.id_sucursal || '').trim()] || r.id_sucursal
+    }));
+    res.status(200).json({ success: true, data });
   } catch (error) {
     console.error('Error al obtener alertas de caducidad:', error);
     res.status(500).json({ success: false, message: 'Error al consultar alertas de caducidad.', detalle: error.message });
@@ -1230,7 +1240,6 @@ const obtenerLotesArticulo = async (req, res) => {
     await asegurarTablaLotes();
     let query = `
       SELECT l.*,
-             s.nombre AS sucursal_nombre,
              DATEDIFF(l.fecha_caducidad, CURDATE()) AS dias_restantes,
              CASE
                WHEN l.fecha_caducidad < CURDATE() THEN 'CADUCADO'
@@ -1238,7 +1247,6 @@ const obtenerLotesArticulo = async (req, res) => {
                ELSE 'VIGENTE'
              END AS estado_caducidad
       FROM inventario_lotes l
-      LEFT JOIN sucursales s ON l.id_sucursal = s.id_sucursal
       WHERE l.id_articulo = ? AND l.activo = 1
     `;
     const params = [id_articulo];
@@ -1248,7 +1256,14 @@ const obtenerLotesArticulo = async (req, res) => {
     }
     query += ' ORDER BY l.fecha_caducidad ASC';
     const [rows] = await pool.query(query, params);
-    res.status(200).json({ success: true, data: rows });
+    const [sucursales] = await pool.query('SELECT id_sucursal, nombre FROM sucursales').catch(() => [[]]);
+    const sucMap = {};
+    (sucursales || []).forEach(s => { sucMap[String(s.id_sucursal).trim()] = s.nombre; });
+    const data = rows.map(r => ({
+      ...r,
+      sucursal_nombre: sucMap[String(r.id_sucursal || '').trim()] || r.id_sucursal
+    }));
+    res.status(200).json({ success: true, data });
   } catch (error) {
     console.error('Error al consultar lotes:', error);
     res.status(500).json({ success: false, message: 'Error al consultar lotes del artículo.', detalle: error.message });
