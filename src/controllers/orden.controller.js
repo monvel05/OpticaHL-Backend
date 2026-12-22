@@ -2,6 +2,8 @@
 const pool = require('../config/db');
 const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
 const { obtenerDatosSucursal, generarOrdenTresTalonesPDF } = require('../services/impresion');
+const { registrarMovimientoKardex } = require('../utils/kardexHelper');
+const { programarRecordatorioRecompra } = require('../services/recordatorio.service');
 
 /**
  * Crea una orden de venta de forma transaccional, registra su detalle de productos
@@ -104,6 +106,38 @@ const crearOrden = async (req, res) => {
         return res.status(400).json({
           exito: false,
           mensaje: `Stock insuficiente para el artículo ${idArticuloSeguro} en la sucursal ${sucursalLog}.`
+        });
+      }
+
+      const [[artInfo]] = await connection.query(
+        `SELECT a.nombre, a.categoria, COALESCE(i.stock_actual, 0) AS stock_actual
+         FROM articulos a
+         LEFT JOIN inventario_sucursal i ON i.id_articulo = a.id_articulo AND i.id_sucursal = ?
+         WHERE a.id_articulo = ? LIMIT 1`,
+        [sucursalSegura, idArticulo]
+      ).catch(() => [[null]]);
+
+      const stockDespues = Number(artInfo?.stock_actual ?? 0);
+      await registrarMovimientoKardex(connection, {
+        id_articulo: idArticulo,
+        id_sucursal: sucursalSegura,
+        id_operador,
+        tipo_movimiento: 'VENTA',
+        cantidad: -Number(cantidad),
+        stock_anterior: stockDespues + Number(cantidad),
+        stock_nuevo: stockDespues,
+        referencia: folio_orden,
+        observaciones: `Venta en mostrador (${artInfo?.nombre || idArticulo})`
+      });
+
+      const catUpper = String(artInfo?.categoria || '').toUpperCase();
+      if (safeIdCliente && (catUpper === 'LENTE_CONTACTO' || catUpper === 'LC' || String(artInfo?.nombre || '').toLowerCase().includes('lente de contacto'))) {
+        await programarRecordatorioRecompra(connection, {
+          folio_orden,
+          id_cliente: safeIdCliente,
+          id_articulo: idArticulo,
+          descripcion_producto: artInfo?.nombre || 'Lentes de Contacto',
+          dias_ciclo: 30 * Math.max(1, Number(cantidad) || 1)
         });
       }
     }
@@ -293,11 +327,23 @@ const cancelarOrden = async (req, res) => {
     await connection.query('UPDATE orden SET estatus = "CANCELADA" WHERE folio_orden = ?', [folio]);
 
     const [detalles] = await connection.query('SELECT id_articulo, cantidad FROM detalle_venta WHERE folio_orden = ?', [folio]);
+    const sucCancel = id_sucursal || 'HL01';
     for (let item of detalles) {
       await connection.query(
         'UPDATE inventario_sucursal SET stock_actual = stock_actual + ? WHERE id_articulo = ? AND id_sucursal = ?',
-        [item.cantidad, item.id_articulo, id_sucursal || 'HL01']
+        [item.cantidad, item.id_articulo, sucCancel]
       );
+      await registrarMovimientoKardex(connection, {
+        id_articulo: item.id_articulo,
+        id_sucursal: sucCancel,
+        id_operador: usuarioId,
+        tipo_movimiento: 'DEVOLUCION',
+        cantidad: Number(item.cantidad),
+        stock_anterior: 0,
+        stock_nuevo: 0,
+        referencia: folio,
+        observaciones: 'Devolución por cancelación de orden'
+      });
     }
 
     const [pagosRows] = await connection.query(

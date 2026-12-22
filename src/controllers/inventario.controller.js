@@ -1,5 +1,27 @@
 // src/controllers/inventario.controller.js
 const pool = require("../config/db");
+const { registrarMovimientoKardex, asegurarTablaKardex } = require("../utils/kardexHelper");
+
+let tablaLotesLista = false;
+const asegurarTablaLotes = async (conn = pool) => {
+  if (tablaLotesLista) return;
+  await conn.query(`
+    CREATE TABLE IF NOT EXISTS inventario_lotes (
+      id_lote INT AUTO_INCREMENT PRIMARY KEY,
+      id_articulo INT NOT NULL,
+      id_sucursal VARCHAR(20) NOT NULL,
+      numero_lote VARCHAR(80) NOT NULL,
+      fecha_caducidad DATE NOT NULL,
+      cantidad INT NOT NULL DEFAULT 0,
+      notas VARCHAR(255) NULL,
+      activo TINYINT(1) NOT NULL DEFAULT 1,
+      fecha_registro DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_lote_art_suc (id_articulo, id_sucursal),
+      INDEX idx_lote_caducidad (fecha_caducidad, activo)
+    )
+  `);
+  tablaLotesLista = true;
+};
 
 // ==========================================
 // ALERTAS DE STOCK
@@ -43,8 +65,14 @@ const obtenerAlertasStock = async (req, res) => {
 const actualizarStock = async (req, res) => {
   const { id_articulo, id_sucursal } = req.params;
   const { nuevo_stock } = req.body;
+  const id_operador = req.usuario?.id_operador || req.user?.id_operador || null;
 
   try {
+    const [[prevRow]] = await pool.query(
+      'SELECT stock_actual FROM inventario_sucursal WHERE id_articulo = ? AND id_sucursal = ? LIMIT 1',
+      [id_articulo, id_sucursal]
+    ).catch(() => [[null]]);
+
     const query = `
             UPDATE inventario_sucursal 
             SET stock_actual = ? 
@@ -64,6 +92,20 @@ const actualizarStock = async (req, res) => {
           "No se encontró registro de inventario para este artículo en esta sucursal.",
       });
     }
+
+    const stockPrev = Number(prevRow?.stock_actual ?? 0);
+    const stockNew = Number(nuevo_stock ?? 0);
+    await registrarMovimientoKardex(pool, {
+      id_articulo,
+      id_sucursal,
+      id_operador,
+      tipo_movimiento: 'AJUSTE_MANUAL',
+      cantidad: stockNew - stockPrev,
+      stock_anterior: stockPrev,
+      stock_nuevo: stockNew,
+      referencia: `SUC-${id_sucursal}`,
+      observaciones: 'Ajuste directo de stock en inventario'
+    });
 
     res
       .status(200)
@@ -151,6 +193,29 @@ const trasladarStock = async (req, res) => {
       cantidad,
       cantidad,
     ]);
+
+    await registrarMovimientoKardex(conexion, {
+      id_articulo,
+      id_sucursal: id_sucursal_origen,
+      id_operador,
+      tipo_movimiento: 'TRASLADO_SALIDA',
+      cantidad: -Number(cantidad),
+      stock_anterior: 0,
+      stock_nuevo: 0,
+      referencia: `Hacia ${id_sucursal_destino}`,
+      observaciones: 'Traslado directo entre sucursales'
+    });
+    await registrarMovimientoKardex(conexion, {
+      id_articulo,
+      id_sucursal: id_sucursal_destino,
+      id_operador,
+      tipo_movimiento: 'TRASLADO_ENTRADA',
+      cantidad: Number(cantidad),
+      stock_anterior: 0,
+      stock_nuevo: 0,
+      referencia: `Desde ${id_sucursal_origen}`,
+      observaciones: 'Traslado directo entre sucursales'
+    });
 
     // 3. Registrar el movimiento en la auditoría/bitácora
     const queryAudit = `
@@ -834,6 +899,18 @@ const responderSolicitudTraslado = async (req, res) => {
           message: `Stock insuficiente en la sucursal de origen para "${item.nombre || item.id_articulo}".`
         });
       }
+
+      await registrarMovimientoKardex(conexion, {
+        id_articulo: item.id_articulo,
+        id_sucursal: sol.id_sucursal_origen,
+        id_operador,
+        tipo_movimiento: 'TRASLADO_SALIDA',
+        cantidad: -Number(item.cantidad),
+        stock_anterior: 0,
+        stock_nuevo: 0,
+        referencia: sol.folio,
+        observaciones: `Salida autorizada hacia sucursal ${sol.id_sucursal_destino}`
+      });
     }
 
     // Actualizar estatus a ACEPTADA
@@ -947,6 +1024,17 @@ const recibirSolicitudTraslado = async (req, res) => {
     `;
     for (const item of items) {
       await conexion.execute(queryAumento, [item.id_articulo, sol.id_sucursal_destino, item.cantidad, item.cantidad]);
+      await registrarMovimientoKardex(conexion, {
+        id_articulo: item.id_articulo,
+        id_sucursal: sol.id_sucursal_destino,
+        id_operador,
+        tipo_movimiento: 'TRASLADO_ENTRADA',
+        cantidad: Number(item.cantidad),
+        stock_anterior: 0,
+        stock_nuevo: 0,
+        referencia: sol.folio,
+        observaciones: `Recepción de traslado desde sucursal ${sol.id_sucursal_origen}`
+      });
     }
 
     // Marcar como RECIBIDA
@@ -1063,6 +1151,151 @@ const obtenerFichaEntrada = async (req, res) => {
   }
 };
 
+// ==========================================
+// HISTORIAL KARDEX POR ARTÍCULO
+// ==========================================
+const obtenerKardexArticulo = async (req, res) => {
+  const { id_articulo } = req.params;
+  const { id_sucursal } = req.query;
+
+  try {
+    await asegurarTablaKardex();
+    let query = `
+      SELECT k.*,
+             s.nombre AS sucursal_nombre,
+             op.nombre_completo AS operador_nombre
+      FROM inventario_kardex k
+      LEFT JOIN sucursales s ON k.id_sucursal = s.id_sucursal
+      LEFT JOIN operadores op ON k.id_operador = op.id_operador
+      WHERE k.id_articulo = ?
+    `;
+    const params = [id_articulo];
+
+    if (id_sucursal && id_sucursal !== 'TODAS') {
+      query += ' AND k.id_sucursal = ?';
+      params.push(id_sucursal);
+    }
+
+    query += ' ORDER BY k.fecha_movimiento DESC, k.id_movimiento DESC LIMIT 150';
+    const [rows] = await pool.query(query, params);
+    res.status(200).json({ success: true, data: rows });
+  } catch (error) {
+    console.error('Error al consultar kardex:', error);
+    res.status(500).json({ success: false, message: 'Error al consultar historial de movimientos.', detalle: error.message });
+  }
+};
+
+// ==========================================
+// LOTES Y CADUCIDAD (LENTES DE CONTACTO)
+// ==========================================
+const obtenerAlertasCaducidad = async (req, res) => {
+  const { id_sucursal, meses = 3 } = req.query;
+  try {
+    await asegurarTablaLotes();
+    const mesesNum = Math.max(1, Math.min(24, Number(meses) || 3));
+    let query = `
+      SELECT l.*,
+             a.codigo, a.nombre AS nombre_articulo, a.categoria,
+             s.nombre AS sucursal_nombre,
+             DATEDIFF(l.fecha_caducidad, CURDATE()) AS dias_restantes,
+             CASE
+               WHEN l.fecha_caducidad < CURDATE() THEN 'CADUCADO'
+               WHEN l.fecha_caducidad <= DATE_ADD(CURDATE(), INTERVAL ? MONTH) THEN 'POR_CADUCAR'
+               ELSE 'VIGENTE'
+             END AS estado_caducidad
+      FROM inventario_lotes l
+      JOIN articulos a ON l.id_articulo = a.id_articulo AND a.activo = 1
+      LEFT JOIN sucursales s ON l.id_sucursal = s.id_sucursal
+      WHERE l.activo = 1 AND l.cantidad > 0
+        AND l.fecha_caducidad <= DATE_ADD(CURDATE(), INTERVAL ? MONTH)
+    `;
+    const params = [mesesNum, mesesNum];
+    if (id_sucursal && id_sucursal !== 'TODAS') {
+      query += ' AND l.id_sucursal = ?';
+      params.push(id_sucursal);
+    }
+    query += ' ORDER BY l.fecha_caducidad ASC';
+    const [rows] = await pool.query(query, params);
+    res.status(200).json({ success: true, data: rows });
+  } catch (error) {
+    console.error('Error al obtener alertas de caducidad:', error);
+    res.status(500).json({ success: false, message: 'Error al consultar alertas de caducidad.', detalle: error.message });
+  }
+};
+
+const obtenerLotesArticulo = async (req, res) => {
+  const { id_articulo } = req.params;
+  const { id_sucursal } = req.query;
+  try {
+    await asegurarTablaLotes();
+    let query = `
+      SELECT l.*,
+             s.nombre AS sucursal_nombre,
+             DATEDIFF(l.fecha_caducidad, CURDATE()) AS dias_restantes,
+             CASE
+               WHEN l.fecha_caducidad < CURDATE() THEN 'CADUCADO'
+               WHEN l.fecha_caducidad <= DATE_ADD(CURDATE(), INTERVAL 3 MONTH) THEN 'POR_CADUCAR'
+               ELSE 'VIGENTE'
+             END AS estado_caducidad
+      FROM inventario_lotes l
+      LEFT JOIN sucursales s ON l.id_sucursal = s.id_sucursal
+      WHERE l.id_articulo = ? AND l.activo = 1
+    `;
+    const params = [id_articulo];
+    if (id_sucursal && id_sucursal !== 'TODAS') {
+      query += ' AND l.id_sucursal = ?';
+      params.push(id_sucursal);
+    }
+    query += ' ORDER BY l.fecha_caducidad ASC';
+    const [rows] = await pool.query(query, params);
+    res.status(200).json({ success: true, data: rows });
+  } catch (error) {
+    console.error('Error al consultar lotes:', error);
+    res.status(500).json({ success: false, message: 'Error al consultar lotes del artículo.', detalle: error.message });
+  }
+};
+
+const registrarLoteArticulo = async (req, res) => {
+  const { id_articulo, id_sucursal, numero_lote, fecha_caducidad, cantidad = 1, notas = '' } = req.body;
+  if (!id_articulo || !id_sucursal || !numero_lote || !fecha_caducidad) {
+    return res.status(400).json({
+      success: false,
+      message: 'Artículo, sucursal, número de lote y fecha de caducidad son obligatorios.'
+    });
+  }
+  try {
+    await asegurarTablaLotes();
+    const [resInsert] = await pool.query(
+      `INSERT INTO inventario_lotes (id_articulo, id_sucursal, numero_lote, fecha_caducidad, cantidad, notas)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        Number(id_articulo),
+        String(id_sucursal),
+        String(numero_lote).trim().slice(0, 80),
+        String(fecha_caducidad).slice(0, 10),
+        Math.max(0, Number(cantidad) || 0),
+        notas ? String(notas).trim().slice(0, 255) : null
+      ]
+    );
+    res.status(201).json({ success: true, message: 'Lote registrado correctamente.', id_lote: resInsert.insertId });
+  } catch (error) {
+    console.error('Error al registrar lote:', error);
+    res.status(500).json({ success: false, message: 'Error al registrar lote.', detalle: error.message });
+  }
+};
+
+const eliminarLoteArticulo = async (req, res) => {
+  const { id_lote } = req.params;
+  try {
+    await asegurarTablaLotes();
+    await pool.query('UPDATE inventario_lotes SET activo = 0 WHERE id_lote = ?', [id_lote]);
+    res.status(200).json({ success: true, message: 'Lote eliminado correctamente.' });
+  } catch (error) {
+    console.error('Error al eliminar lote:', error);
+    res.status(500).json({ success: false, message: 'Error al eliminar lote.', detalle: error.message });
+  }
+};
+
 module.exports = {
   obtenerAlertasStock,
   actualizarStock,
@@ -1079,5 +1312,10 @@ module.exports = {
   marcarEnCaminoTraslado,
   recibirSolicitudTraslado,
   obtenerFichaSalida,
-  obtenerFichaEntrada
+  obtenerFichaEntrada,
+  obtenerKardexArticulo,
+  obtenerAlertasCaducidad,
+  obtenerLotesArticulo,
+  registrarLoteArticulo,
+  eliminarLoteArticulo
 };

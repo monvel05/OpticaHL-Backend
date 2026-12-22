@@ -2,7 +2,9 @@ const express = require('express');
 const router = express.Router();
 const reporteController = require('../controllers/reporte.controller');
 const { verifyToken } = require('../middlewares/auth.middleware');
-const { checkRole } = require('../middlewares/rol.middleware'); 
+const { checkRole } = require('../middlewares/rol.middleware');
+const pool = require('../config/db');
+const recordatorioService = require('../services/recordatorio.service');
 
 router.use(verifyToken);
 
@@ -46,5 +48,43 @@ router.get('/dashboard-top-productos', checkRole(rolesDashboard), reporteControl
 router.get('/dashboard-baja-rotacion', checkRole(rolesDashboard), reporteController.obtenerDashboardBajaRotacion);
 router.get('/dashboard-metricas-financieras', checkRole(rolesDashboard), reporteController.obtenerDashboardMetricasFinancieras);
 router.get('/dashboard-productividad-personal', checkRole(rolesDashboard), reporteController.obtenerDashboardProductividadPersonal);
+
+// Recordatorios automáticos de recompra de Lentes de Contacto (Correo + WhatsApp preparado)
+router.get('/recordatorios-recompra', checkRole(['ADMINISTRADOR', 'MOSTRADOR', 'INVENTARIO', 'OPTOMETRISTA']), async (req, res) => {
+  try {
+    await recordatorioService.asegurarTablaRecordatoriosRecompra();
+    const [rows] = await pool.query(`
+      SELECT r.*, c.nombre_completo AS cliente_nombre, c.email, c.telefono, c.celular
+      FROM recordatorios_recompra r
+      JOIN clientes c ON r.id_cliente = c.id_cliente
+      ORDER BY r.fecha_proximo_recordatorio ASC, r.id_recordatorio DESC
+      LIMIT 150
+    `);
+    res.status(200).json({
+      success: true,
+      whatsapp_habilitado: recordatorioService.estaWhatsAppHabilitado(),
+      data: rows
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Error al consultar recordatorios de recompra.', detalle: err.message });
+  }
+});
+
+router.post('/recordatorios-recompra/:id/enviar', checkRole(['ADMINISTRADOR', 'MOSTRADOR']), async (req, res) => {
+  try {
+    await recordatorioService.asegurarTablaRecordatoriosRecompra();
+    const [rows] = await pool.query(`
+      SELECT r.*, c.nombre_completo, c.email, c.telefono, c.celular
+      FROM recordatorios_recompra r
+      JOIN clientes c ON r.id_cliente = c.id_cliente
+      WHERE r.id_recordatorio = ? LIMIT 1
+    `, [req.params.id]);
+    if (!rows.length) return res.status(404).json({ success: false, message: 'Recordatorio no encontrado.' });
+    const resultado = await recordatorioService.enviarNotificacionRecompra(rows[0]);
+    res.status(200).json({ success: true, data: resultado });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Error al enviar recordatorio.', detalle: err.message });
+  }
+});
 
 module.exports = router;

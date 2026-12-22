@@ -106,6 +106,38 @@ router.get(
   inventarioController.obtenerAlertasStock
 );
 
+// 📋 Kardex / Historial de movimientos por artículo
+router.get(
+  '/kardex/:id_articulo',
+  checkRole(['ADMINISTRADOR', 'INVENTARIO']),
+  inventarioController.obtenerKardexArticulo
+);
+
+// ⏳ Lotes y caducidad (Lentes de contacto)
+router.get(
+  '/lotes/alertas',
+  checkRole(['ADMINISTRADOR', 'INVENTARIO']),
+  inventarioController.obtenerAlertasCaducidad
+);
+
+router.get(
+  '/lotes/:id_articulo',
+  checkRole(['ADMINISTRADOR', 'INVENTARIO']),
+  inventarioController.obtenerLotesArticulo
+);
+
+router.post(
+  '/lotes',
+  checkRole(['ADMINISTRADOR', 'INVENTARIO']),
+  inventarioController.registrarLoteArticulo
+);
+
+router.delete(
+  '/lotes/:id_lote',
+  checkRole(['ADMINISTRADOR', 'INVENTARIO']),
+  inventarioController.eliminarLoteArticulo
+);
+
 // ✏️ Actualizar stock de un artículo en una sucursal específica
 router.put(
   '/stock/:id_articulo/:id_sucursal', 

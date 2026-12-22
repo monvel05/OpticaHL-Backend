@@ -23,6 +23,7 @@ const facturacionRoutes = require('./routes/facturacion.routes');
 const sucursalRoutes = require('./routes/sucursal.routes');
 const descuentoRoutes = require('./routes/descuento.routes');
 const ordenReparacionRoutes = require('./routes/ordenreparacion.routes');
+const garantiaRoutes = require('./routes/garantia.routes');
 const soporteRoutes = require('./routes/soporte.routes');
 const correoService = require('./services/correo.service');
 
@@ -116,7 +117,7 @@ const apiLimiter = rateLimit({
 });
 
 app.use('/api', apiLimiter);
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '5mb' }));
 app.use(auditLogger);
 
 app.get('/api/health', (req, res) => {
@@ -140,6 +141,7 @@ app.use('/api/facturacion', facturacionRoutes);
 app.use('/api/sucursales', sucursalRoutes);
 app.use('/api/descuento', descuentoRoutes);
 app.use('/api/descuentos', descuentoRoutes);
+app.use('/api/garantias', garantiaRoutes);
 app.use('/api/soporte', soporteRoutes);
 
 /**

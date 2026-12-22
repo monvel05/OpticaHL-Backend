@@ -7,6 +7,9 @@ const { checkRole } = require('../middlewares/rol.middleware');
 // 1. Crear un nuevo artículo 
 router.post('/', verifyToken, checkRole(['ADMINISTRADOR', 'INVENTARIO']), articuloController.crearArticulo);
 
+// 1.2 Importación masiva desde CSV / Excel
+router.post('/importar-masivo', verifyToken, checkRole(['ADMINISTRADOR', 'INVENTARIO']), articuloController.importarMasivo);
+
 // 1.5 Obtener siguiente código XXX-XXXXX por marca/prefijo
 router.get('/siguiente-codigo', verifyToken, checkRole(['ADMINISTRADOR', 'INVENTARIO']), articuloController.obtenerSiguienteCodigo);
 

@@ -1,5 +1,6 @@
 // src/controllers/articulo.controller.js
 const pool = require("../config/db");
+const { registrarMovimientoKardex } = require("../utils/kardexHelper");
 
 /**
  * Registra un nuevo artículo dentro de una transacción SQL: resuelve proveedor y operador válidos
@@ -267,6 +268,47 @@ const crearArticulo = async (req, res) => {
           cantStock,
           safeStockMinimo,
         ]);
+
+        if (cantStock > 0) {
+          await registrarMovimientoKardex(conexion, {
+            id_articulo: idNuevoArticulo,
+            id_sucursal: sucId,
+            id_operador: safeCreadoPor,
+            tipo_movimiento: 'ALTA_INICIAL',
+            cantidad: cantStock,
+            stock_anterior: 0,
+            stock_nuevo: cantStock,
+            referencia: safeCodigo || `ART-${idNuevoArticulo}`,
+            observaciones: `Alta inicial de artículo (${safeNombre || ''})`
+          });
+        }
+
+        if (req.body.numero_lote && req.body.fecha_caducidad && cantStock > 0) {
+          await conexion.query(`
+            CREATE TABLE IF NOT EXISTS inventario_lotes (
+              id_lote INT AUTO_INCREMENT PRIMARY KEY,
+              id_articulo INT NOT NULL,
+              id_sucursal VARCHAR(20) NOT NULL,
+              numero_lote VARCHAR(80) NOT NULL,
+              fecha_caducidad DATE NOT NULL,
+              cantidad INT NOT NULL DEFAULT 0,
+              notas VARCHAR(255) NULL,
+              activo TINYINT(1) NOT NULL DEFAULT 1,
+              fecha_registro DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+          `).catch(() => {});
+          await conexion.query(
+            `INSERT INTO inventario_lotes (id_articulo, id_sucursal, numero_lote, fecha_caducidad, cantidad, notas)
+             VALUES (?, ?, ?, ?, ?, 'Registrado al dar de alta artículo')`,
+            [
+              idNuevoArticulo,
+              String(sucId),
+              String(req.body.numero_lote).trim().slice(0, 80),
+              String(req.body.fecha_caducidad).slice(0, 10),
+              cantStock
+            ]
+          ).catch(() => {});
+        }
       }
     }
 
@@ -506,19 +548,175 @@ const actualizarStock = async (req, res) => {
                 VALUES (?, ?, ?, 1)
             `;
       await pool.execute(queryInsert, [id_articulo, id_sucursal, stockInicialSeguro]);
+      await registrarMovimientoKardex(pool, {
+        id_articulo,
+        id_sucursal,
+        id_operador: req.user?.id_operador || req.user?.id || null,
+        tipo_movimiento: 'AJUSTE_MANUAL',
+        cantidad: stockInicialSeguro,
+        stock_anterior: 0,
+        stock_nuevo: stockInicialSeguro,
+        referencia: `SUC-${id_sucursal}`,
+        observaciones: 'Ajuste rápido en inventario'
+      });
     } else {
+      const stockPrev = Number(rows[0].stock_actual || 0);
+      const stockNew = stockPrev + Number(cantidad_ajuste || 0);
       const queryUpdate = `
                 UPDATE inventario_sucursal 
                 SET stock_actual = stock_actual + ? 
                 WHERE id_articulo = ? AND id_sucursal = ?
             `;
       await pool.execute(queryUpdate, [cantidad_ajuste, id_articulo, id_sucursal]);
+      await registrarMovimientoKardex(pool, {
+        id_articulo,
+        id_sucursal,
+        id_operador: req.user?.id_operador || req.user?.id || null,
+        tipo_movimiento: 'AJUSTE_MANUAL',
+        cantidad: Number(cantidad_ajuste || 0),
+        stock_anterior: stockPrev,
+        stock_nuevo: stockNew,
+        referencia: `SUC-${id_sucursal}`,
+        observaciones: 'Ajuste rápido en inventario'
+      });
     }
 
     res.status(200).json({ success: true, message: "Stock actualizado correctamente." });
   } catch (error) {
     console.error("Error al actualizar stock:", error);
     res.status(500).json({ success: false, message: "Error interno al actualizar inventario.", detalle: error.message });
+  }
+};
+
+// ==========================================
+// IMPORTACIÓN MASIVA DESDE CSV / EXCEL
+// ==========================================
+const importarMasivo = async (req, res) => {
+  const { articulos, id_sucursal = 'HL01' } = req.body;
+  if (!Array.isArray(articulos) || articulos.length === 0) {
+    return res.status(400).json({ success: false, message: 'No se recibieron artículos para importar.' });
+  }
+
+  await asegurarColumnaClaveSat();
+  const idOperador = (req.user && (req.user.id_operador || req.user.id)) || null;
+  const conexion = await pool.getConnection();
+  let insertados = 0;
+  let actualizados = 0;
+  const errores = [];
+
+  try {
+    const [provDefaultRows] = await conexion.query('SELECT id_proveedor FROM proveedores WHERE activo = 1 ORDER BY id_proveedor ASC LIMIT 1').catch(() => [[]]);
+    const idProvDefault = provDefaultRows?.[0]?.id_proveedor || 1;
+    const [marcasDb] = await conexion.query('SELECT id_marca, nombre, prefijo_codigo, id_proveedor FROM marcas WHERE activo = 1').catch(() => [[]]);
+    const [provsDb] = await conexion.query('SELECT id_proveedor, nombre FROM proveedores WHERE activo = 1').catch(() => [[]]);
+
+    for (let i = 0; i < articulos.length; i++) {
+      const row = articulos[i] || {};
+      const nombre = String(row.nombre || '').trim();
+      if (!nombre) {
+        errores.push(`Fila ${i + 1}: falta el nombre del artículo.`);
+        continue;
+      }
+
+      const categoriaRaw = String(row.categoria || 'ARMAZON').trim().toUpperCase();
+      const categoria = ['ARMAZON', 'MICA', 'LENTE_CONTACTO', 'ACCESORIO', 'SERVICIO'].includes(categoriaRaw)
+        ? categoriaRaw
+        : 'ARMAZON';
+
+      const marcaNombre = String(row.marca || 'Varias Marcas').trim();
+      const marcaMatch = marcasDb.find((m) => String(m.nombre || '').toLowerCase() === marcaNombre.toLowerCase());
+      const provNombre = String(row.proveedor || '').trim();
+      const provMatch = provsDb.find((p) => String(p.nombre || '').toLowerCase() === provNombre.toLowerCase());
+      const idProveedor = provMatch?.id_proveedor || marcaMatch?.id_proveedor || idProvDefault;
+
+      let codigo = String(row.codigo || '').trim().toUpperCase();
+      if (!codigo || codigo === 'AUTO') {
+        const prefijo = (marcaMatch?.prefijo_codigo || marcaNombre.replace(/[^A-Za-z0-9]/g, '').slice(0, 3) || 'GEN').toUpperCase().padEnd(3, 'X').slice(0, 3);
+        const [ult] = await conexion.query(
+          `SELECT codigo FROM articulos WHERE codigo LIKE ? ORDER BY codigo DESC LIMIT 1`,
+          [`${prefijo}-%`]
+        );
+        let nextNum = 1;
+        if (ult.length > 0) {
+          const m = String(ult[0].codigo).match(/-(\d+)$/);
+          if (m) nextNum = Number(m[1]) + 1;
+        }
+        codigo = `${prefijo}-${String(nextNum).padStart(5, '0')}`;
+      }
+
+      const costo = Number(row.costo) || 0;
+      const precioVenta = Number(row.precio_venta) || 0;
+      const stock = Math.max(0, Number(row.stock) || 0);
+      const stockMinimo = Math.max(1, Number(row.stock_minimo) || 1);
+      const claveSat = String(row.clave_prod_serv || '').trim() || obtenerClaveSatPorCategoria(categoria);
+
+      try {
+        await conexion.beginTransaction();
+        const [exist] = await conexion.query('SELECT id_articulo FROM articulos WHERE codigo = ? LIMIT 1', [codigo]);
+        let idArt;
+
+        if (exist.length > 0) {
+          idArt = exist[0].id_articulo;
+          await conexion.query(
+            `UPDATE articulos SET nombre = ?, categoria = ?, costo = ?, precio_venta = ?, id_proveedor = ?, activo = 1 WHERE id_articulo = ?`,
+            [nombre, categoria, costo, precioVenta, idProveedor, idArt]
+          );
+          actualizados++;
+        } else {
+          const [ins] = await conexion.query(
+            `INSERT INTO articulos (codigo, nombre, categoria, clave_prod_serv, id_proveedor, costo, precio_venta, unidad, creado_por, activo)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'H87', ?, 1)`,
+            [codigo, nombre, categoria, claveSat, idProveedor, costo, precioVenta, idOperador]
+          );
+          idArt = ins.insertId;
+          if (categoria !== 'SERVICIO') {
+            await conexion.query(
+              `INSERT INTO articulo_detalle (id_articulo, marca, color, material, estilo, puente, diagonal, base)
+               VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
+              [idArt, marcaNombre, row.color || null, row.material || null, row.estilo || null, row.base || null]
+            );
+          }
+          insertados++;
+        }
+
+        if (categoria !== 'SERVICIO') {
+          await conexion.query(
+            `INSERT INTO inventario_sucursal (id_articulo, id_sucursal, stock_actual, stock_minimo)
+             VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE stock_actual = stock_actual + VALUES(stock_actual), stock_minimo = VALUES(stock_minimo)`,
+            [idArt, id_sucursal, stock, stockMinimo]
+          );
+          if (stock > 0) {
+            await registrarMovimientoKardex(conexion, {
+              id_articulo: idArt,
+              id_sucursal,
+              id_operador: idOperador,
+              tipo_movimiento: 'ALTA_MASIVA',
+              cantidad: stock,
+              stock_anterior: 0,
+              stock_nuevo: stock,
+              referencia: codigo,
+              observaciones: `Importación masiva (${nombre})`
+            });
+          }
+        }
+        await conexion.commit();
+      } catch (rowErr) {
+        await conexion.rollback();
+        errores.push(`Fila ${i + 1} (${nombre}): ${rowErr.message}`);
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `Importación completada: ${insertados} nuevos, ${actualizados} actualizados.`,
+      data: { insertados, actualizados, errores }
+    });
+  } catch (error) {
+    console.error('Error en importación masiva:', error);
+    res.status(500).json({ success: false, message: 'Error al importar artículos.', detalle: error.message });
+  } finally {
+    conexion.release();
   }
 };
 
@@ -529,4 +727,5 @@ module.exports = {
   actualizarArticulo,
   desactivarArticulo,
   actualizarStock,
+  importarMasivo,
 };
