@@ -302,11 +302,14 @@ const obtenerArticulos = async (req, res) => {
 const actualizarArticulo = async (req, res) => {
   const { id_articulo } = req.params;
   const { 
-    nombre, categoria, id_proveedor, costo, precio_venta, unidad,
-    marca, color, material, estilo, puente, diagonal, base,
+    codigo, nombre, categoria, id_proveedor, costo, precio_venta, unidad,
+    marca, id_marca, prefijo_codigo, color, material, estilo, puente, diagonal, base,
     id_sucursal, stock_inicial, stock_minimo, stocks_sucursales
   } = req.body;
 
+  let safeCodigo = (codigo && String(codigo).trim() !== '' && String(codigo).toUpperCase() !== 'AUTO')
+    ? String(codigo).trim().toUpperCase()
+    : null;
   const safeIdProveedor = (id_proveedor !== undefined && id_proveedor !== null && id_proveedor !== '') ? Number(id_proveedor) : null;
   const safeUnidad = unidad || 'H87';
   const safeMarca = marca || null;
@@ -322,12 +325,18 @@ const actualizarArticulo = async (req, res) => {
   try {
     await conexion.beginTransaction();
 
+    if (String(codigo || '').toUpperCase() === 'AUTO') {
+      const gen = await calcularSiguienteCodigo(conexion, { id_marca, marca: safeMarca, prefijo: prefijo_codigo, categoria });
+      safeCodigo = gen.codigo;
+    }
+
     const queryArticulo = `
             UPDATE articulos 
-            SET nombre = ?, categoria = ?, id_proveedor = COALESCE(?, id_proveedor), costo = ?, precio_venta = ?, unidad = ?
+            SET codigo = COALESCE(?, codigo), nombre = ?, categoria = ?, id_proveedor = COALESCE(?, id_proveedor), costo = ?, precio_venta = ?, unidad = ?
             WHERE id_articulo = ?
         `;
     await conexion.execute(queryArticulo, [
+      safeCodigo,
       nombre,
       categoria,
       safeIdProveedor,
