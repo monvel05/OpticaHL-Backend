@@ -136,7 +136,10 @@ const clasificarMovimientoAudit = (accionRaw, rutaRaw, bodyObj) => {
 exports.obtenerAuditoria = async (req, res) => {
   try {
     const { pkCol, fechaCol } = await obtenerColumnasAudit();
-    const { modulo, id_usuario, q, fecha_inicio, fecha_fin, limit = 250 } = req.query;
+    const { modulo, id_usuario, q, fecha_inicio, fecha_fin, limit = 120 } = req.query;
+
+    const moduloNorm = String(modulo || 'TODOS').toUpperCase();
+    const qNorm = String(q || '').trim().toLowerCase();
 
     const fechaSelect = fechaCol ? `a.\`${fechaCol}\` AS fecha_evento` : 'NULL AS fecha_evento';
     let query = `
@@ -144,7 +147,7 @@ exports.obtenerAuditoria = async (req, res) => {
              a.id_usuario,
              a.accion,
              a.ruta_afectada,
-             a.detalles,
+             LEFT(COALESCE(a.detalles, ''), 12000) AS detalles,
              a.direccion_ip,
              ${fechaSelect}
       FROM audit_logs a
@@ -157,36 +160,51 @@ exports.obtenerAuditoria = async (req, res) => {
       params.push(Number(id_usuario));
     }
     if (fechaCol && fecha_inicio) {
-      query += ` AND DATE(a.\`${fechaCol}\`) >= ?`;
-      params.push(String(fecha_inicio).slice(0, 10));
+      query += ` AND a.\`${fechaCol}\` >= ?`;
+      params.push(`${String(fecha_inicio).slice(0, 10)} 00:00:00`);
     }
     if (fechaCol && fecha_fin) {
-      query += ` AND DATE(a.\`${fechaCol}\`) <= ?`;
-      params.push(String(fecha_fin).slice(0, 10));
+      query += ` AND a.\`${fechaCol}\` <= ?`;
+      params.push(`${String(fecha_fin).slice(0, 10)} 23:59:59`);
     }
 
-    query += ` ORDER BY a.\`${pkCol}\` DESC LIMIT ?`;
-    params.push(Math.max(1, Math.min(500, Number(limit) || 250)));
+    const moduloRutaFiltro = {
+      ARTICULOS: '/articulos',
+      USUARIOS: '/operadores',
+      INVENTARIO: '/inventario',
+      FACTURACION: '/facturacion',
+      VENTAS: '/ordenes',
+      DESCUENTOS: '/descuento',
+      GARANTIAS: '/garantias',
+      PROVEEDORES: '/proveedores',
+      MARCAS: '/marcas',
+      SUCURSALES: '/sucursales'
+    };
+    if (moduloRutaFiltro[moduloNorm]) {
+      query += ' AND LOWER(a.ruta_afectada) LIKE ?';
+      params.push(`%${moduloRutaFiltro[moduloNorm]}%`);
+    }
 
-    const [rows] = await pool.query(query, params);
-    const [operadores] = await pool.query(
-      'SELECT id_operador, nombre_completo, usuario_login FROM operadores'
-    ).catch(() => [[]]);
+    const limiteSeguro = Math.max(1, Math.min(250, Number(limit) || 120));
+    query += ` ORDER BY a.\`${pkCol}\` DESC LIMIT ?`;
+    params.push(limiteSeguro);
+
+    const [[rows], [operadores]] = await Promise.all([
+      pool.query(query, params),
+      pool.query('SELECT id_operador, nombre_completo, usuario_login FROM operadores').catch(() => [[]])
+    ]);
 
     const opMap = {};
     (operadores || []).forEach((op) => {
       opMap[Number(op.id_operador)] = op;
     });
 
-    const qNorm = String(q || '').trim().toLowerCase();
-    const moduloNorm = String(modulo || 'TODOS').toUpperCase();
-
     let registros = (rows || []).map((row) => {
       let bodyObj = null;
-      let detalleTexto = row.detalles || '';
+      const rawDetalles = typeof row.detalles === 'string' ? row.detalles : '';
       try {
-        if (typeof row.detalles === 'string' && row.detalles.trim().startsWith('{')) {
-          bodyObj = JSON.parse(row.detalles);
+        if (rawDetalles.trim().startsWith('{')) {
+          bodyObj = JSON.parse(rawDetalles);
         }
       } catch {
         bodyObj = null;
@@ -210,7 +228,7 @@ exports.obtenerAuditoria = async (req, res) => {
         direccion_ip: row.direccion_ip || 'N/A',
         fecha_evento: row.fecha_evento,
         detalles_json: bodyObj,
-        detalles_texto: typeof detalleTexto === 'string' ? detalleTexto : JSON.stringify(detalleTexto)
+        detalles_texto: bodyObj ? '' : rawDetalles.slice(0, 600)
       };
     });
 
@@ -227,7 +245,7 @@ exports.obtenerAuditoria = async (req, res) => {
         r.usuario_login.toLowerCase().includes(qNorm) ||
         r.ruta_afectada.toLowerCase().includes(qNorm) ||
         r.cambios.join(' ').toLowerCase().includes(qNorm) ||
-        r.detalles_texto.toLowerCase().includes(qNorm)
+        (r.detalles_texto ? r.detalles_texto.toLowerCase().includes(qNorm) : JSON.stringify(r.detalles_json || '').toLowerCase().includes(qNorm))
       );
     }
 

@@ -293,17 +293,50 @@ const consultarArmazones = async (req, res) => {
  * @param {import('express').Response} res - Lista paginada de artículos con desglose de stock por sucursal.
  * @returns {Promise<void>}
  */
+const construirFiltroCategoriaSql = (categoria) => {
+  if (!categoria || categoria === "sucursales" || categoria === "TODAS") return "";
+  if (categoria === "Z" || categoria === "ARMAZON") {
+    return ` AND (a.categoria = 'Z' OR UPPER(a.categoria) LIKE '%ARMAZON%')`;
+  }
+  if (categoria === "LENTE_CONTACTO" || categoria === "LC") {
+    return ` AND (UPPER(a.categoria) = 'LENTE_CONTACTO' OR UPPER(a.categoria) LIKE '%CONTACTO%')`;
+  }
+  if (categoria === "S" || categoria === "MICA") {
+    return ` AND (a.categoria = 'S' OR UPPER(a.categoria) LIKE '%MICA%' OR UPPER(a.categoria) LIKE '%CRISTAL%' OR (UPPER(a.categoria) LIKE '%LENTE%' AND UPPER(a.categoria) NOT LIKE '%CONTACTO%'))`;
+  }
+  if (categoria === "A" || categoria === "ACCESORIO") {
+    return ` AND (a.categoria = 'A' OR UPPER(a.categoria) LIKE '%ACCESORIO%')`;
+  }
+  if (categoria === "SERVICIO") {
+    return ` AND (a.categoria = 'SERVICIO' OR UPPER(a.categoria) LIKE '%SERVICIO%')`;
+  }
+  return "";
+};
+
 const obtenerInventarioGeneral = async (req, res) => {
-  const { id_sucursal, categoria } = req.query;
-  const page = parseInt(req.query.page) || 1;
-  const limit = parseInt(req.query.limit) || 50;
+  const { id_sucursal, categoria, q, search, solo_alertas } = req.query;
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.max(1, Math.min(200, parseInt(req.query.limit, 10) || 50));
   const offset = (page - 1) * limit;
 
   const esTodas = !id_sucursal || id_sucursal === 'TODAS' || id_sucursal === 'ALL' || id_sucursal === '0';
+  const termino = String(q || search || '').trim();
+  const soloAlertasBool = solo_alertas === '1' || solo_alertas === 'true';
 
   try {
+    const filtroCatSql = construirFiltroCategoriaSql(categoria);
+    let filtroSearchSql = '';
+    const searchParams = [];
+    if (termino) {
+      const like = `%${termino}%`;
+      filtroSearchSql = ` AND (a.codigo LIKE ? OR a.nombre LIKE ? OR det.marca LIKE ?)`;
+      searchParams.push(like, like, like);
+    }
+
     let query = '';
     let queryParams = [];
+    let resumenQuery = '';
+    let resumenParams = [];
 
     if (esTodas) {
       query = `
@@ -316,8 +349,35 @@ const obtenerInventarioGeneral = async (req, res) => {
         LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo
         LEFT JOIN sucursales s ON inv.id_sucursal = s.id_sucursal AND s.activo = 1
         LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
-        WHERE a.activo = 1
+        WHERE a.activo = 1 ${filtroCatSql} ${filtroSearchSql}
       `;
+      queryParams.push(...searchParams);
+      query += ` GROUP BY a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo, det.marca, det.color, det.material, det.estilo, det.base`;
+      if (soloAlertasBool) {
+        query += ` HAVING a.categoria != 'SERVICIO' AND stock_actual <= stock_minimo`;
+      }
+
+      resumenQuery = `
+        SELECT
+          COUNT(*) AS total_articulos,
+          COALESCE(SUM(t.stock_total * t.precio_venta), 0) AS valor_total,
+          COALESCE(SUM(CASE WHEN t.categoria != 'SERVICIO' AND t.stock_total <= t.stock_minimo THEN 1 ELSE 0 END), 0) AS stock_critico_total
+        FROM (
+          SELECT
+            a.id_articulo,
+            a.categoria,
+            COALESCE(a.precio_venta, 0) AS precio_venta,
+            IFNULL(SUM(CASE WHEN s.id_sucursal IS NOT NULL THEN inv.stock_actual ELSE 0 END), 0) AS stock_total,
+            IFNULL(MIN(inv.stock_minimo), 1) AS stock_minimo
+          FROM articulos a
+          LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo
+          LEFT JOIN sucursales s ON inv.id_sucursal = s.id_sucursal AND s.activo = 1
+          LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+          WHERE a.activo = 1 ${filtroCatSql} ${filtroSearchSql}
+          GROUP BY a.id_articulo, a.categoria, a.precio_venta
+        ) t
+      `;
+      resumenParams.push(...searchParams);
     } else {
       query = `
         SELECT 
@@ -328,29 +388,36 @@ const obtenerInventarioGeneral = async (req, res) => {
         FROM articulos a
         LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo AND inv.id_sucursal = ?
         LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
-        WHERE a.activo = 1
+        WHERE a.activo = 1 ${filtroCatSql} ${filtroSearchSql}
       `;
-      queryParams.push(id_sucursal);
-    }
-
-    if (categoria && categoria !== "sucursales") {
-      if (categoria === "Z" || categoria === "ARMAZON") {
-        query += ` AND (a.categoria = 'Z' OR UPPER(a.categoria) LIKE '%ARMAZON%')`;
-      } else if (categoria === "LENTE_CONTACTO" || categoria === "LC") {
-        query += ` AND (UPPER(a.categoria) = 'LENTE_CONTACTO' OR UPPER(a.categoria) LIKE '%CONTACTO%')`;
-      } else if (categoria === "S" || categoria === "MICA") {
-        query += ` AND (a.categoria = 'S' OR UPPER(a.categoria) LIKE '%MICA%' OR UPPER(a.categoria) LIKE '%CRISTAL%' OR (UPPER(a.categoria) LIKE '%LENTE%' AND UPPER(a.categoria) NOT LIKE '%CONTACTO%'))`;
-      } else if (categoria === "A" || categoria === "ACCESORIO") {
-        query += ` AND (a.categoria = 'A' OR UPPER(a.categoria) LIKE '%ACCESORIO%')`;
-      } else if (categoria === "SERVICIO") {
-        query += ` AND (a.categoria = 'SERVICIO' OR UPPER(a.categoria) LIKE '%SERVICIO%')`;
+      queryParams.push(id_sucursal, ...searchParams);
+      if (soloAlertasBool) {
+        query += ` AND a.categoria != 'SERVICIO' AND IFNULL(inv.stock_actual, 0) <= IFNULL(inv.stock_minimo, 1)`;
       }
+      query += ` GROUP BY a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo, det.marca, det.color, det.material, det.estilo, det.base`;
+
+      resumenQuery = `
+        SELECT
+          COUNT(*) AS total_articulos,
+          COALESCE(SUM(IFNULL(inv.stock_actual, 0) * COALESCE(a.precio_venta, 0)), 0) AS valor_total,
+          COALESCE(SUM(CASE WHEN a.categoria != 'SERVICIO' AND IFNULL(inv.stock_actual, 0) <= IFNULL(inv.stock_minimo, 1) THEN 1 ELSE 0 END), 0) AS stock_critico_total
+        FROM articulos a
+        LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo AND inv.id_sucursal = ?
+        LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
+        WHERE a.activo = 1 ${filtroCatSql} ${filtroSearchSql}
+      `;
+      resumenParams.push(id_sucursal, ...searchParams);
     }
 
-    query += ` GROUP BY a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo, det.marca, det.color, det.material, det.estilo, det.base ORDER BY a.id_articulo DESC LIMIT ? OFFSET ?`;
+    query += ` ORDER BY a.id_articulo DESC LIMIT ? OFFSET ?`;
     queryParams.push(limit, offset);
 
-    const [articulos] = await pool.query(query, queryParams);
+    const [[articulos], [resumenRows]] = await Promise.all([
+      pool.query(query, queryParams),
+      page === 1
+        ? pool.query(resumenQuery, resumenParams).catch(() => [[]])
+        : Promise.resolve([[]])
+    ]);
 
     let stocksPorArticulo = {};
     if (articulos.length > 0) {
@@ -385,7 +452,27 @@ const obtenerInventarioGeneral = async (req, res) => {
       };
     });
 
-    res.status(200).json({ success: true, data: datosMapeados });
+    const resumenRow = resumenRows && resumenRows[0] ? resumenRows[0] : null;
+    const resumen = resumenRow
+      ? {
+          total_articulos: Number(resumenRow.total_articulos) || 0,
+          valor_total: Number(resumenRow.valor_total) || 0,
+          stock_critico_total: Number(resumenRow.stock_critico_total) || 0
+        }
+      : undefined;
+
+    const totalParaPaginacion = resumen
+      ? (soloAlertasBool ? resumen.stock_critico_total : resumen.total_articulos)
+      : null;
+
+    res.status(200).json({
+      success: true,
+      data: datosMapeados,
+      resumen,
+      has_more: totalParaPaginacion !== null
+        ? offset + datosMapeados.length < totalParaPaginacion
+        : datosMapeados.length === limit
+    });
   } catch (error) {
     console.error("Error al obtener inventario general:", error);
     res.status(500).json({ success: false, message: "Error interno del servidor.", detalle: error.message });
@@ -539,7 +626,10 @@ const buscadorUniversal = async (req, res) => {
 // 📦 SOLICITUDES DE TRASLADO ENTRE SUCURSALES
 // ==========================================
 
+let tablaSolicitudesLista = false;
+
 const asegurarTablaSolicitudes = async () => {
+  if (tablaSolicitudesLista) return;
   const createTableSQL = `
     CREATE TABLE IF NOT EXISTS solicitudes_traslado (
       id_solicitud INT AUTO_INCREMENT PRIMARY KEY,
@@ -583,6 +673,7 @@ const asegurarTablaSolicitudes = async () => {
     ) ENGINE=InnoDB;
   `;
   await pool.query(createDetalleSQL).catch(err => console.warn('Aviso crear solicitudes_traslado_detalle:', err.message));
+  tablaSolicitudesLista = true;
 };
 
 const obtenerItemsDeSolicitud = async (db, sol) => {

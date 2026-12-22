@@ -1,6 +1,17 @@
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
 
+// Caché en memoria de corta duración (10 s) para evitar consultar `operadores`
+// en cada ráfaga simultánea de peticiones; se omite en `test` y se invalida al editar operador.
+const OPERADOR_CACHE_TTL_MS = 10_000;
+const operadorSessionCache = new Map();
+
+const invalidarCacheOperador = (idOperador) => {
+  if (idOperador !== undefined && idOperador !== null) {
+    operadorSessionCache.delete(Number(idOperador));
+  }
+};
+
 /**
  * Middleware de autenticación JWT con soporte de revocación inmediata de sesiones.
  * Extrae el token exclusivamente del encabezado `Authorization: Bearer <token>`,
@@ -34,17 +45,30 @@ const verifyToken = async (req, res, next) => {
 
     if (verified && verified.token_version !== undefined && verified.id_operador) {
       try {
-        const [rows] = await pool.query(
-          'SELECT activo, COALESCE(token_version, 1) AS token_version FROM operadores WHERE id_operador = ?',
-          [verified.id_operador]
-        );
+        const opId = Number(verified.id_operador);
+        const usarCache = process.env.NODE_ENV !== 'test';
+        const cached = usarCache ? operadorSessionCache.get(opId) : null;
+        let estadoOp = cached && cached.expiresAt > Date.now() ? cached.data : null;
+
+        if (!estadoOp) {
+          const [rows] = await pool.query(
+            'SELECT activo, COALESCE(token_version, 1) AS token_version FROM operadores WHERE id_operador = ?',
+            [verified.id_operador]
+          );
+          estadoOp = rows && rows.length > 0 ? rows[0] : { activo: 0, token_version: -1 };
+          if (usarCache) {
+            operadorSessionCache.set(opId, {
+              data: estadoOp,
+              expiresAt: Date.now() + OPERADOR_CACHE_TTL_MS
+            });
+          }
+        }
 
         if (
-          !rows ||
-          rows.length === 0 ||
-          Number(rows[0].activo) !== 1 ||
-          Number(rows[0].token_version) !== Number(verified.token_version)
+          Number(estadoOp.activo) !== 1 ||
+          Number(estadoOp.token_version) !== Number(verified.token_version)
         ) {
+          operadorSessionCache.delete(opId);
           return res.status(401).json({
             message: 'Sesión revocada o usuario inactivo. Inicia sesión nuevamente.'
           });
@@ -65,4 +89,4 @@ const verifyToken = async (req, res, next) => {
   }
 };
 
-module.exports = { verifyToken };
+module.exports = { verifyToken, invalidarCacheOperador };

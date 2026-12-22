@@ -1,5 +1,5 @@
 const pool = require('../config/db');
-const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
+const { esAdministrador, resolverSucursalOperativa, resolverOperadorId } = require('../utils/securityHelpers');
 
 let tablaGarantiasLista = false;
 
@@ -87,8 +87,7 @@ exports.obtenerGarantias = async (req, res) => {
   try {
     await asegurarTablaGarantias();
     const { estado, q, id_sucursal } = req.query;
-    const rol = String(req.user?.rol || '').toUpperCase();
-    const sucursalFiltro = rol === 'ADMINISTRADOR'
+    const sucursalFiltro = esAdministrador(req.user)
       ? (id_sucursal && id_sucursal !== 'TODAS' ? id_sucursal : null)
       : resolverSucursalOperativa(req, id_sucursal);
 
@@ -120,10 +119,19 @@ exports.obtenerGarantias = async (req, res) => {
       return res.status(200).json({ success: true, data: [] });
     }
 
-    // Mapeo seguro en memoria para evitar errores de intercalación (collation) entre tablas
-    const [sucursales] = await pool.query('SELECT id_sucursal, nombre FROM sucursales').catch(() => [[]]);
-    const [clientes] = await pool.query('SELECT id_cliente, nombre_completo, telefono FROM clientes').catch(() => [[]]);
-    const [operadores] = await pool.query('SELECT id_operador, nombre_completo FROM operadores').catch(() => [[]]);
+    const clienteIds = [...new Set(rows.map(r => Number(r.id_cliente)).filter(n => Number.isFinite(n) && n > 0))];
+    const operadorIds = [...new Set(rows.map(r => Number(r.id_operador)).filter(n => Number.isFinite(n) && n > 0))];
+
+    // Consultar únicamente los registros referenciados y en paralelo
+    const [[sucursales], [clientes], [operadores]] = await Promise.all([
+      pool.query('SELECT id_sucursal, nombre FROM sucursales').catch(() => [[]]),
+      clienteIds.length > 0
+        ? pool.query('SELECT id_cliente, nombre_completo, telefono FROM clientes WHERE id_cliente IN (?)', [clienteIds]).catch(() => [[]])
+        : Promise.resolve([[]]),
+      operadorIds.length > 0
+        ? pool.query('SELECT id_operador, nombre_completo FROM operadores WHERE id_operador IN (?)', [operadorIds]).catch(() => [[]])
+        : Promise.resolve([[]])
+    ]);
 
     const sucMap = {};
     (sucursales || []).forEach(s => { sucMap[String(s.id_sucursal).trim()] = s.nombre; });

@@ -1,5 +1,6 @@
 const pool = require('../config/db'); // Importación del pool de conexiones MySQL
 const bcrypt = require('bcrypt');     // Importación de bcrypt para seguridad de contraseñas
+const { invalidarCacheOperador } = require('../middlewares/auth.middleware');
 
 /**
  * @module OperadorController
@@ -265,6 +266,7 @@ const modificarOperador = async (req, res) => {
     }
 
     await connection.commit();
+    invalidarCacheOperador(id);
     res.status(200).json({ exito: true, mensaje: 'Operador actualizado correctamente.' });
   } catch (error) {
     await connection.rollback();
@@ -293,6 +295,7 @@ const cambiarPassword = async (req, res) => {
       `UPDATE operadores SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id_operador = ?`,
       [password_hash, id]
     );
+    invalidarCacheOperador(id);
     res.status(200).json({ exito: true, mensaje: 'Contraseña actualizada con éxito.' });
   } catch (error) {
     console.error('Error al cambiar contraseña:', error);
@@ -311,6 +314,7 @@ const cambiarEstadoOperador = async (req, res) => {
       ? `UPDATE operadores SET activo = 0, token_version = COALESCE(token_version, 1) + 1 WHERE id_operador = ?`
       : `UPDATE operadores SET activo = 1 WHERE id_operador = ?`;
     await pool.query(queryEstado, [id]);
+    invalidarCacheOperador(id);
     res.status(200).json({ exito: true, mensaje: `Operador ${isActivo ? 'activado' : 'desactivado'} correctamente.` });
   } catch (error) {
     console.error('Error al cambiar estado operador:', error);
@@ -327,6 +331,7 @@ const desactivarOperador = async (req, res) => {
       `UPDATE operadores SET activo = 0, token_version = COALESCE(token_version, 1) + 1 WHERE id_operador = ?`,
       [id]
     );
+    invalidarCacheOperador(id);
     res.status(200).json({ exito: true, mensaje: 'Operador desactivado correctamente.' });
   } catch (error) {
     console.error('Error al desactivar operador:', error);

@@ -31,7 +31,18 @@ const auditLogger = async (req, res, next) => {
           }
         }
 
-        const detalles = JSON.stringify(copiaBody);
+        let detalles = JSON.stringify(copiaBody);
+        if (detalles.length > 8192) {
+          const resumen = {
+            _truncado: true,
+            longitud_original: detalles.length,
+            entidad: copiaBody.entidad || copiaBody.nombre || copiaBody.folio_orden || undefined,
+            cambios: Array.isArray(copiaBody.cambios) ? copiaBody.cambios.slice(0, 20) : undefined,
+            es_cambio_precio: copiaBody.es_cambio_precio || undefined,
+            total_articulos: Array.isArray(copiaBody.articulos) ? copiaBody.articulos.length : undefined
+          };
+          detalles = JSON.stringify(resumen);
+        }
         const query = `
           INSERT INTO audit_logs (id_usuario, accion, ruta_afectada, detalles, direccion_ip)
           VALUES (?, ?, ?, ?, ?)
