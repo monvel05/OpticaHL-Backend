@@ -208,13 +208,41 @@ const modificarOperador = async (req, res) => {
   try {
     await connection.beginTransaction();
 
+    const [[prevOp]] = await connection.query(
+      'SELECT nombre_completo, usuario_login, id_sucursal, activo FROM operadores WHERE id_operador = ? LIMIT 1',
+      [id]
+    ).catch(() => [[null]]);
+
     const updates = [];
     const params = [];
+    const cambios = [];
 
-    if (nombre_completo) { updates.push('nombre_completo = ?'); params.push(nombre_completo); }
-    if (usuario_login) { updates.push('usuario_login = ?'); params.push(usuario_login); }
-    if (id_sucursal) { updates.push('id_sucursal = ?'); params.push(id_sucursal); }
-    if (activo !== undefined) { updates.push('activo = ?'); params.push(activo ? 1 : 0); }
+    if (nombre_completo) {
+      updates.push('nombre_completo = ?');
+      params.push(nombre_completo);
+      if (prevOp && prevOp.nombre_completo !== nombre_completo) cambios.push(`Nombre: ${prevOp.nombre_completo} → ${nombre_completo}`);
+    }
+    if (usuario_login) {
+      updates.push('usuario_login = ?');
+      params.push(usuario_login);
+      if (prevOp && prevOp.usuario_login !== usuario_login) cambios.push(`Login: ${prevOp.usuario_login} → ${usuario_login}`);
+    }
+    if (id_sucursal) {
+      updates.push('id_sucursal = ?');
+      params.push(id_sucursal);
+      if (prevOp && String(prevOp.id_sucursal) !== String(id_sucursal)) cambios.push(`Sucursal: ${prevOp.id_sucursal} → ${id_sucursal}`);
+    }
+    if (activo !== undefined) {
+      updates.push('activo = ?');
+      params.push(activo ? 1 : 0);
+      if (prevOp && Number(prevOp.activo) !== (activo ? 1 : 0)) cambios.push(`Estado: ${activo ? 'Activo' : 'Inactivo'}`);
+    }
+
+    res.locals = res.locals || {};
+    res.locals.auditMeta = {
+      entidad: nombre_completo || prevOp?.nombre_completo || usuario_login || `Operador #${id}`,
+      cambios
+    };
 
     if (updates.length > 0) {
       params.push(id);

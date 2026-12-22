@@ -21,6 +21,9 @@ const auditLogger = async (req, res, next) => {
         const ip = req.ip || req.connection.remoteAddress;
 
         const copiaBody = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+        if (res.locals && res.locals.auditMeta && typeof res.locals.auditMeta === 'object') {
+          Object.assign(copiaBody, res.locals.auditMeta);
+        }
         const camposSensibles = ['password', 'nueva_password', 'confirmar_password', 'password_hash', 'token'];
         for (const campo of camposSensibles) {
           if (campo in copiaBody) {

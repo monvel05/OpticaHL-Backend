@@ -409,10 +409,43 @@ const actualizarArticulo = async (req, res) => {
   try {
     await conexion.beginTransaction();
 
+    const [[prevArt]] = await conexion.query(
+      'SELECT codigo, nombre, categoria, clave_prod_serv, costo, precio_venta, id_proveedor FROM articulos WHERE id_articulo = ? LIMIT 1',
+      [id_articulo]
+    ).catch(() => [[null]]);
+
     if (String(codigo || '').toUpperCase() === 'AUTO') {
       const gen = await calcularSiguienteCodigo(conexion, { id_marca, marca: safeMarca, prefijo: prefijo_codigo, categoria });
       safeCodigo = gen.codigo;
     }
+
+    const cambiosAudit = [];
+    let esCambioPrecio = false;
+    if (prevArt) {
+      if (Number(prevArt.precio_venta || 0) !== Number(precio_venta || 0)) {
+        cambiosAudit.push(`Precio venta: $${Number(prevArt.precio_venta || 0).toFixed(2)} → $${Number(precio_venta || 0).toFixed(2)}`);
+        esCambioPrecio = true;
+      }
+      if (Number(prevArt.costo || 0) !== Number(costo || 0)) {
+        cambiosAudit.push(`Costo: $${Number(prevArt.costo || 0).toFixed(2)} → $${Number(costo || 0).toFixed(2)}`);
+        esCambioPrecio = true;
+      }
+      if (nombre && prevArt.nombre !== nombre) {
+        cambiosAudit.push(`Nombre: "${prevArt.nombre}" → "${nombre}"`);
+      }
+      if (safeCodigo && prevArt.codigo !== safeCodigo) {
+        cambiosAudit.push(`Código: ${prevArt.codigo} → ${safeCodigo}`);
+      }
+      if (safeClaveSat && prevArt.clave_prod_serv !== safeClaveSat) {
+        cambiosAudit.push(`Clave SAT: ${prevArt.clave_prod_serv || 'N/A'} → ${safeClaveSat}`);
+      }
+    }
+    res.locals = res.locals || {};
+    res.locals.auditMeta = {
+      entidad: nombre || prevArt?.nombre || `Artículo #${id_articulo}`,
+      cambios: cambiosAudit,
+      es_cambio_precio: esCambioPrecio
+    };
 
     const queryArticulo = `
             UPDATE articulos 

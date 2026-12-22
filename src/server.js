@@ -24,6 +24,7 @@ const sucursalRoutes = require('./routes/sucursal.routes');
 const descuentoRoutes = require('./routes/descuento.routes');
 const ordenReparacionRoutes = require('./routes/ordenreparacion.routes');
 const garantiaRoutes = require('./routes/garantia.routes');
+const auditoriaRoutes = require('./routes/auditoria.routes');
 const soporteRoutes = require('./routes/soporte.routes');
 const correoService = require('./services/correo.service');
 
@@ -142,6 +143,7 @@ app.use('/api/sucursales', sucursalRoutes);
 app.use('/api/descuento', descuentoRoutes);
 app.use('/api/descuentos', descuentoRoutes);
 app.use('/api/garantias', garantiaRoutes);
+app.use('/api/auditoria', auditoriaRoutes);
 app.use('/api/soporte', soporteRoutes);
 
 /**
