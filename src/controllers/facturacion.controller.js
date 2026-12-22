@@ -376,7 +376,52 @@ const timbrarFactura = async (req, res) => {
     // 7. INICIAR TRANSACCIÓN EN BASE DE DATOS
     await connection.beginTransaction();
 
-    const idClienteFinal = ordenCliente.id_cliente || 1;
+    // Resolver un id_cliente válido existente en `clientes` para respetar la FK `factura_ibfk_3`
+    let idClienteFinal = ordenCliente.id_cliente ? Number(ordenCliente.id_cliente) : null;
+    if (!idClienteFinal && foliosArray.length > 0) {
+      const [ordCli] = await connection.query(
+        'SELECT id_cliente FROM orden WHERE folio_orden = ? AND id_cliente IS NOT NULL LIMIT 1',
+        [foliosArray[0]]
+      ).catch(() => [[]]);
+      if (ordCli && ordCli.length > 0) {
+        idClienteFinal = Number(ordCli[0].id_cliente);
+      }
+    }
+
+    if (idClienteFinal) {
+      const [cliExiste] = await connection.query(
+        'SELECT id_cliente FROM clientes WHERE id_cliente = ? LIMIT 1',
+        [idClienteFinal]
+      ).catch(() => [[]]);
+      if (!cliExiste || cliExiste.length === 0) {
+        idClienteFinal = null;
+      }
+    }
+
+    if (!idClienteFinal && ordenCliente.rfc) {
+      const [cliPorRfc] = await connection.query(
+        'SELECT id_cliente FROM clientes WHERE UPPER(rfc) = ? ORDER BY id_cliente ASC LIMIT 1',
+        [ordenCliente.rfc]
+      ).catch(() => [[]]);
+      if (cliPorRfc && cliPorRfc.length > 0) {
+        idClienteFinal = Number(cliPorRfc[0].id_cliente);
+      }
+    }
+
+    if (!idClienteFinal) {
+      const [cliDefault] = await connection.query(
+        'SELECT id_cliente FROM clientes ORDER BY id_cliente ASC LIMIT 1'
+      ).catch(() => [[]]);
+      if (cliDefault && cliDefault.length > 0) {
+        idClienteFinal = Number(cliDefault[0].id_cliente);
+      } else {
+        const [insCli] = await connection.query(
+          `INSERT INTO clientes (nombre_completo, rfc, cp) VALUES (?, ?, ?)`,
+          [ordenCliente.nombre_completo || 'PUBLICO EN GENERAL', ordenCliente.rfc || 'XAXX010101000', ordenCliente.cp || '20000']
+        ).catch(() => [null]);
+        idClienteFinal = insCli?.insertId || null;
+      }
+    }
 
     // Verificar si el folio_orden es único y existe en la tabla orden para respetar la Foreign Key fk_factura_orden
     let folioOrdenFK = null;
