@@ -354,14 +354,15 @@ const obtenerInventarioGeneral = async (req, res) => {
       queryParams.push(...searchParams);
       query += ` GROUP BY a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo, det.marca, det.color, det.material, det.estilo, det.base`;
       if (soloAlertasBool) {
-        query += ` HAVING a.categoria != 'SERVICIO' AND stock_actual <= stock_minimo`;
+        query += ` HAVING a.categoria != 'SERVICIO' AND (stock_actual = 0 OR stock_actual < stock_minimo)`;
       }
 
       resumenQuery = `
         SELECT
           COUNT(*) AS total_articulos,
+          COALESCE(SUM(CASE WHEN t.categoria != 'SERVICIO' THEN t.stock_total ELSE 0 END), 0) AS total_piezas,
           COALESCE(SUM(t.stock_total * t.precio_venta), 0) AS valor_total,
-          COALESCE(SUM(CASE WHEN t.categoria != 'SERVICIO' AND t.stock_total <= t.stock_minimo THEN 1 ELSE 0 END), 0) AS stock_critico_total
+          COALESCE(SUM(CASE WHEN t.categoria != 'SERVICIO' AND (t.stock_total = 0 OR t.stock_total < t.stock_minimo) THEN 1 ELSE 0 END), 0) AS stock_critico_total
         FROM (
           SELECT
             a.id_articulo,
@@ -392,15 +393,16 @@ const obtenerInventarioGeneral = async (req, res) => {
       `;
       queryParams.push(id_sucursal, ...searchParams);
       if (soloAlertasBool) {
-        query += ` AND a.categoria != 'SERVICIO' AND IFNULL(inv.stock_actual, 0) <= IFNULL(inv.stock_minimo, 1)`;
+        query += ` AND a.categoria != 'SERVICIO' AND (IFNULL(inv.stock_actual, 0) = 0 OR IFNULL(inv.stock_actual, 0) < IFNULL(inv.stock_minimo, 1))`;
       }
       query += ` GROUP BY a.id_articulo, a.codigo, a.nombre, a.categoria, a.clave_prod_serv, a.id_proveedor, a.precio_venta, a.costo, det.marca, det.color, det.material, det.estilo, det.base`;
 
       resumenQuery = `
         SELECT
           COUNT(*) AS total_articulos,
+          COALESCE(SUM(CASE WHEN a.categoria != 'SERVICIO' THEN IFNULL(inv.stock_actual, 0) ELSE 0 END), 0) AS total_piezas,
           COALESCE(SUM(IFNULL(inv.stock_actual, 0) * COALESCE(a.precio_venta, 0)), 0) AS valor_total,
-          COALESCE(SUM(CASE WHEN a.categoria != 'SERVICIO' AND IFNULL(inv.stock_actual, 0) <= IFNULL(inv.stock_minimo, 1) THEN 1 ELSE 0 END), 0) AS stock_critico_total
+          COALESCE(SUM(CASE WHEN a.categoria != 'SERVICIO' AND (IFNULL(inv.stock_actual, 0) = 0 OR IFNULL(inv.stock_actual, 0) < IFNULL(inv.stock_minimo, 1)) THEN 1 ELSE 0 END), 0) AS stock_critico_total
         FROM articulos a
         LEFT JOIN inventario_sucursal inv ON a.id_articulo = inv.id_articulo AND inv.id_sucursal = ?
         LEFT JOIN articulo_detalle det ON a.id_articulo = det.id_articulo
@@ -456,6 +458,7 @@ const obtenerInventarioGeneral = async (req, res) => {
     const resumen = resumenRow
       ? {
           total_articulos: Number(resumenRow.total_articulos) || 0,
+          total_piezas: Number(resumenRow.total_piezas) || 0,
           valor_total: Number(resumenRow.valor_total) || 0,
           stock_critico_total: Number(resumenRow.stock_critico_total) || 0
         }
