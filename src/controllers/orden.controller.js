@@ -4,6 +4,11 @@ const { resolverSucursalOperativa, resolverOperadorId } = require('../utils/secu
 const { obtenerDatosSucursal, generarOrdenTresTalonesPDF } = require('../services/impresion');
 const { registrarMovimientoKardex } = require('../utils/kardexHelper');
 const { programarRecordatorioRecompra } = require('../services/recordatorio.service');
+const {
+  asegurarTablasConvenios,
+  calcularFechaVencimiento,
+  calcularAplicacionConvenio
+} = require('../utils/convenioHelper');
 
 /**
  * Crea una orden de venta de forma transaccional, registra su detalle de productos
@@ -14,9 +19,11 @@ const { programarRecordatorioRecompra } = require('../services/recordatorio.serv
  * @returns {Promise<void>}
  */
 const crearOrden = async (req, res) => {
-  const { id_cliente, id_sucursal, total, folio_rx, notas, fecha_entrega_estimada } = req.body;
+  const { id_cliente, id_sucursal, total, folio_rx, notas, fecha_entrega_estimada, convenio } = req.body;
   const id_operador = resolverOperadorId(req);
   const sucursalSegura = resolverSucursalOperativa(req, id_sucursal);
+  const idConvenioReq = convenio?.id_convenio ?? req.body.id_convenio ?? null;
+  const numEmpleadoReq = convenio?.numero_empleado ?? req.body.numero_empleado ?? null;
 
   let listaArticulos = null;
   for (const key in req.body) {
@@ -55,18 +62,104 @@ const crearOrden = async (req, res) => {
   try {
     await connection.beginTransaction();
 
+    let convenioActivo = null;
+    let calculoConvenio = null;
+    let totalFinalOrden = totalNum;
+    let estatusInicialOrden = 'PENDIENTE';
+
+    if (idConvenioReq) {
+      await asegurarTablasConvenios(connection);
+      const [convRows] = await connection.query(
+        `SELECT * FROM convenios
+         WHERE id_convenio = ?
+           AND estatus = 'ACTIVO'
+           AND CURDATE() BETWEEN fecha_inicio AND fecha_fin
+         LIMIT 1`,
+        [idConvenioReq]
+      );
+
+      if (!convRows || convRows.length === 0) {
+        await connection.rollback();
+        return res.status(400).json({
+          exito: false,
+          mensaje: 'El convenio seleccionado no existe, está pausado/terminado o fuera de vigencia.'
+        });
+      }
+
+      convenioActivo = convRows[0];
+      const numEmpLimpio = numEmpleadoReq ? String(numEmpleadoReq).trim() : '';
+      if (Number(convenioActivo.requiere_num_empleado) === 1 && !numEmpLimpio) {
+        await connection.rollback();
+        return res.status(400).json({
+          exito: false,
+          mensaje: `El convenio "${convenioActivo.nombre_empresa}" requiere número de empleado o folio de vale.`
+        });
+      }
+
+      if (safeIdCliente && Number(convenioActivo.limite_usos_cliente) > 0) {
+        const [[conteo]] = await connection.query(
+          `SELECT COUNT(*) AS total
+           FROM orden_convenios oc
+           JOIN orden o ON oc.folio_orden = o.folio_orden
+           WHERE oc.id_convenio = ?
+             AND oc.id_cliente = ?
+             AND o.estatus != 'CANCELADA'
+             AND DATE(o.fecha_emision) BETWEEN ? AND ?`,
+          [convenioActivo.id_convenio, safeIdCliente, convenioActivo.fecha_inicio, convenioActivo.fecha_fin]
+        );
+        if (Number(conteo?.total || 0) >= Number(convenioActivo.limite_usos_cliente)) {
+          await connection.rollback();
+          return res.status(400).json({
+            exito: false,
+            mensaje: `Este paciente ya alcanzó el límite de ${convenioActivo.limite_usos_cliente} uso(s) para el convenio "${convenioActivo.nombre_empresa}".`
+          });
+        }
+      }
+
+      const [reglas] = await connection.query(
+        'SELECT * FROM convenio_reglas WHERE id_convenio = ?',
+        [convenioActivo.id_convenio]
+      ).catch(() => [[]]);
+
+      // Enriquecer ítems con categoría/precio de catálogo si no vienen completos
+      const itemsParaConvenio = [];
+      for (const rawItem of listaArticulos) {
+        const idArt = rawItem.id_articulo || rawItem.id || rawItem.codigo;
+        const cantidad = Number(rawItem.cantidad ?? rawItem.qty ?? rawItem.cant ?? 1);
+        const precioEnviado = Number(rawItem.precio_original ?? rawItem.precio_unitario ?? rawItem.precio ?? rawItem.precio_venta ?? rawItem.costo ?? 0);
+        const [[catRow]] = await connection.query(
+          'SELECT categoria, precio_venta FROM articulos WHERE id_articulo = ? LIMIT 1',
+          [idArt]
+        ).catch(() => [[null]]);
+
+        itemsParaConvenio.push({
+          id_articulo: idArt,
+          categoria: rawItem.categoria || catRow?.categoria || null,
+          cantidad,
+          precio_base: precioEnviado > 0 ? precioEnviado : Number(catRow?.precio_venta || 0)
+        });
+      }
+
+      calculoConvenio = calcularAplicacionConvenio(convenioActivo, reglas || [], itemsParaConvenio);
+      totalFinalOrden = calculoConvenio.monto_copago_paciente;
+      if (totalFinalOrden <= 0) {
+        estatusInicialOrden = 'PAGADO';
+      }
+    }
+
     const folio_orden = `ORD-${sucursalSegura}-${Date.now()}`;
 
     try {
       await connection.query(
         `INSERT INTO orden (folio_orden, id_sucursal, fecha_emision, id_cliente, id_operador, total, estatus, folio_rx, notas, fecha_entrega_estimada) 
-         VALUES (?, ?, NOW(), ?, ?, ?, 'PENDIENTE', ?, ?, ?)`,
+         VALUES (?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?)`,
         [
           folio_orden,
           sucursalSegura,
           safeIdCliente,
           id_operador,
-          totalNum,
+          totalFinalOrden,
+          estatusInicialOrden,
           folio_rx ? String(folio_rx).trim() : null,
           notas ? String(notas).trim() : null,
           fecha_entrega_estimada ? String(fecha_entrega_estimada).trim() : null
@@ -76,15 +169,46 @@ const crearOrden = async (req, res) => {
       // Respaldo compatible si la tabla aún no ha ejecutado la migración de columnas opcionales
       await connection.query(
         `INSERT INTO orden (folio_orden, id_sucursal, fecha_emision, id_cliente, id_operador, total, estatus) 
-         VALUES (?, ?, NOW(), ?, ?, ?, 'PENDIENTE')`,
-        [folio_orden, sucursalSegura, safeIdCliente, id_operador, totalNum]
+         VALUES (?, ?, NOW(), ?, ?, ?, ?)`,
+        [folio_orden, sucursalSegura, safeIdCliente, id_operador, totalFinalOrden, estatusInicialOrden]
       );
     }
 
-    for (let item of listaArticulos) {
+    if (convenioActivo && calculoConvenio) {
+      const esCreditoEmpresa = convenioActivo.modalidad_financiera === 'CREDITO_EMPRESA' && calculoConvenio.monto_credito_empresa > 0;
+      const estatusCobroEmpresa = esCreditoEmpresa ? 'PENDIENTE' : 'NO_APLICA';
+      const fechaVencimiento = esCreditoEmpresa ? calcularFechaVencimiento(new Date(), convenioActivo.dias_credito) : null;
+
+      await connection.query(
+        `INSERT INTO orden_convenios (
+          folio_orden, id_convenio, id_cliente, numero_empleado,
+          subtotal_lista, monto_beneficio, monto_copago_paciente, monto_credito_empresa,
+          modalidad_financiera, estatus_cobro_empresa, fecha_vencimiento_empresa
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          folio_orden,
+          convenioActivo.id_convenio,
+          safeIdCliente,
+          numEmpleadoReq ? String(numEmpleadoReq).trim() : null,
+          calculoConvenio.subtotal_lista,
+          calculoConvenio.monto_beneficio,
+          calculoConvenio.monto_copago_paciente,
+          calculoConvenio.monto_credito_empresa,
+          convenioActivo.modalidad_financiera,
+          estatusCobroEmpresa,
+          fechaVencimiento
+        ]
+      );
+    }
+
+    for (let idx = 0; idx < listaArticulos.length; idx++) {
+      const item = listaArticulos[idx];
       const idArticulo = item.id_articulo || item.id || item.codigo;
       const cantidad = item.cantidad || item.qty || item.cant || 1;
-      const precio = item.precio_unitario || item.precio || item.precio_venta || item.costo || 0;
+      const itemCalc = calculoConvenio?.items_calculados?.[idx];
+      const precio = itemCalc
+        ? itemCalc.precio_unitario_paciente
+        : (item.precio_unitario || item.precio || item.precio_venta || item.costo || 0);
 
       await connection.query(
         `INSERT INTO detalle_venta (folio_orden, id_articulo, cantidad, precio_unitario) 
@@ -118,16 +242,25 @@ const crearOrden = async (req, res) => {
       ).catch(() => [[null]]);
 
       const stockDespues = Number(artInfo?.stock_actual ?? 0);
+      const tipoMovKardex = convenioActivo
+        ? (convenioActivo.modalidad_financiera === 'ABSORBIDO_OPTICA' && totalFinalOrden <= 0
+          ? 'CORTESIA_CONVENIO'
+          : 'VENTA_CONVENIO')
+        : 'VENTA';
+      const obsKardex = convenioActivo
+        ? `Convenio ${convenioActivo.nombre_empresa} (${artInfo?.nombre || idArticulo})`
+        : `Venta en mostrador (${artInfo?.nombre || idArticulo})`;
+
       await registrarMovimientoKardex(connection, {
         id_articulo: idArticulo,
         id_sucursal: sucursalSegura,
         id_operador,
-        tipo_movimiento: 'VENTA',
+        tipo_movimiento: tipoMovKardex,
         cantidad: -Number(cantidad),
         stock_anterior: stockDespues + Number(cantidad),
         stock_nuevo: stockDespues,
         referencia: folio_orden,
-        observaciones: `Venta en mostrador (${artInfo?.nombre || idArticulo})`
+        observaciones: obsKardex
       });
 
       const catUpper = String(artInfo?.categoria || '').toUpperCase();
@@ -143,7 +276,22 @@ const crearOrden = async (req, res) => {
     }
 
     await connection.commit();
-    res.status(201).json({ exito: true, mensaje: 'Orden creada con éxito', folio: folio_orden });
+    res.status(201).json({
+      exito: true,
+      mensaje: 'Orden creada con éxito',
+      folio: folio_orden,
+      estatus: estatusInicialOrden,
+      total: totalFinalOrden,
+      convenio_aplicado: convenioActivo && calculoConvenio ? {
+        id_convenio: convenioActivo.id_convenio,
+        nombre_empresa: convenioActivo.nombre_empresa,
+        modalidad_financiera: convenioActivo.modalidad_financiera,
+        subtotal_lista: calculoConvenio.subtotal_lista,
+        monto_beneficio: calculoConvenio.monto_beneficio,
+        monto_copago_paciente: calculoConvenio.monto_copago_paciente,
+        monto_credito_empresa: calculoConvenio.monto_credito_empresa
+      } : null
+    });
   } catch (error) {
     await connection.rollback();
     console.error('[Orden] Error en base de datos al crear orden:', error.code || error.name || 'DB_ERROR');
@@ -325,6 +473,10 @@ const cancelarOrden = async (req, res) => {
     if (ordenRows[0].estatus === 'CANCELADA') throw new Error('Esta orden ya fue cancelada previamente.');
 
     await connection.query('UPDATE orden SET estatus = "CANCELADA" WHERE folio_orden = ?', [folio]);
+    await connection.query(
+      `UPDATE orden_convenios SET estatus_cobro_empresa = 'CANCELADO' WHERE folio_orden = ?`,
+      [folio]
+    ).catch(() => {});
 
     const [detalles] = await connection.query('SELECT id_articulo, cantidad FROM detalle_venta WHERE folio_orden = ?', [folio]);
     const sucCancel = id_sucursal || 'HL01';
@@ -543,6 +695,24 @@ const generarPDFNotaVenta = async (req, res) => {
       '';
 
     const folioArchivo = String(orden.folio_orden || 'orden').replace(/[^a-zA-Z0-9._-]/g, '_');
+    let convenioInfo = null;
+    try {
+      const [convRows] = await pool.query(
+        `SELECT oc.numero_empleado, oc.subtotal_lista, oc.monto_beneficio, oc.monto_copago_paciente,
+                oc.monto_credito_empresa, oc.modalidad_financiera, c.nombre_empresa
+         FROM orden_convenios oc
+         JOIN convenios c ON oc.id_convenio = c.id_convenio
+         WHERE TRIM(oc.folio_orden) = ?
+         LIMIT 1`,
+        [folioReal]
+      );
+      if (convRows && convRows.length > 0) {
+        convenioInfo = convRows[0];
+      }
+    } catch {
+      convenioInfo = null;
+    }
+
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename=Orden_${folioArchivo}.pdf`);
 
@@ -559,7 +729,8 @@ const generarPDFNotaVenta = async (req, res) => {
       notas: notasFinales,
       fechaEntregaEstimada: entregaFinal,
       total: orden.total,
-      anticipo
+      anticipo,
+      convenioInfo
     });
   } catch (error) {
     console.error("Error al generar el PDF de Orden (3 talones):", error);

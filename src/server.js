@@ -26,6 +26,7 @@ const ordenReparacionRoutes = require('./routes/ordenreparacion.routes');
 const garantiaRoutes = require('./routes/garantia.routes');
 const auditoriaRoutes = require('./routes/auditoria.routes');
 const soporteRoutes = require('./routes/soporte.routes');
+const convenioRoutes = require('./routes/convenio.routes');
 const correoService = require('./services/correo.service');
 
 const app = express();
@@ -142,6 +143,8 @@ app.use('/api/facturacion', facturacionRoutes);
 app.use('/api/sucursales', sucursalRoutes);
 app.use('/api/descuento', descuentoRoutes);
 app.use('/api/descuentos', descuentoRoutes);
+app.use('/api/convenio', convenioRoutes);
+app.use('/api/convenios', convenioRoutes);
 app.use('/api/garantias', garantiaRoutes);
 app.use('/api/auditoria', auditoriaRoutes);
 app.use('/api/soporte', soporteRoutes);
@@ -310,6 +313,9 @@ const runSchemaAutoMigration = async () => {
 
     const { asegurarTablaMarcas } = require('./controllers/marca.controller');
     await asegurarTablaMarcas().catch(() => {});
+
+    const { asegurarTablasConvenios } = require('./utils/convenioHelper');
+    await asegurarTablasConvenios().catch(() => {});
   } catch (e) {
     console.warn('[AutoMigration] Error en verificación de esquema:', e.message);
   }

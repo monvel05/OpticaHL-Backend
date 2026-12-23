@@ -121,16 +121,35 @@ const obtenerOrdenParaCobro = async (req, res) => {
     const total = parseFloat(orden.total || 0);
     const saldo = Math.max(0, total - anticipo);
 
+    let convenioInfo = null;
+    try {
+      const [convRows] = await pool.query(
+        `SELECT oc.id_convenio, oc.numero_empleado, oc.subtotal_lista, oc.monto_beneficio,
+                oc.monto_copago_paciente, oc.monto_credito_empresa, oc.modalidad_financiera,
+                oc.estatus_cobro_empresa, c.nombre_empresa
+         FROM orden_convenios oc
+         JOIN convenios c ON oc.id_convenio = c.id_convenio
+         WHERE TRIM(oc.folio_orden) = ? LIMIT 1`,
+        [folioReal]
+      );
+      if (convRows && convRows.length > 0) {
+        convenioInfo = convRows[0];
+      }
+    } catch {
+      convenioInfo = null;
+    }
+
     const respuestaDatos = {
       id_orden: folioReal,
       folio: folioReal,
       total: total,
       anticipo: anticipo,
       saldo: saldo,
-      estatus: saldo <= 0 ? 'PAGADO' : orden.estatus,
+      estatus: (saldo <= 0 || orden.estatus === 'PAGADO') ? 'PAGADO' : orden.estatus,
       paciente: orden.paciente,
       paciente_nombre: orden.paciente,
-      articulos: articulos
+      articulos: articulos,
+      convenio: convenioInfo
     };
 
     res.json({

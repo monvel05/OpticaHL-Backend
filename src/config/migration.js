@@ -145,6 +145,9 @@ async function migrate() {
       await pool.query('ALTER TABLE operadores ADD COLUMN cedula_profesional VARCHAR(50) NULL').catch(() => {});
     }
 
+    const { asegurarTablasConvenios } = require('../utils/convenioHelper');
+    await asegurarTablasConvenios(pool).catch((err) => console.warn('[Migration] Aviso tablas convenios:', err.message));
+
     console.info('[Migration] Migración completada correctamente.');
     process.exit(0);
   } catch (error) {

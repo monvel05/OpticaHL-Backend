@@ -120,6 +120,19 @@ const dibujarTalon = (doc, indiceCol, datos) => {
     y += 8;
   }
 
+  if (datos.convenioInfo?.nombre_empresa) {
+    const empSuffix = datos.convenioInfo.numero_empleado
+      ? ` (Emp/Vale: ${datos.convenioInfo.numero_empleado})`
+      : '';
+    doc.font('Helvetica-Bold').fontSize(5.9).fillColor('#1d4ed8');
+    doc.text(`Convenio: ${datos.convenioInfo.nombre_empresa}${empSuffix}`, x, y, {
+      width: ANCHO_UTIL,
+      ellipsis: true,
+      height: 8.5
+    });
+    y += 8;
+  }
+
   // 4. Examen de la vista (Graduación) — solo si hubo examen y NO es orden de reparación
   const g = datos.tipo !== 'REPARACION' ? datos.graduacion : null;
   if (g) {
@@ -282,8 +295,13 @@ const dibujarTalon = (doc, indiceCol, datos) => {
     const saldoNum = Math.max(0, totalNum - anticipoNum);
 
     doc.rect(x, yPie, ANCHO_UTIL, 12.5).fill('#f1f5f9');
-    doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(6.6);
-    if (anticipoNum > 0) {
+    doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(6.3);
+    if (datos.convenioInfo && totalNum === 0) {
+      const etiquetaCero = datos.convenioInfo.modalidad_financiera === 'CREDITO_EMPRESA'
+        ? 'CONVENIO CRÉDITO EMPRESA ($0.00 PACIENTE)'
+        : 'CORTESÍA CONVENIO: $0.00';
+      doc.text(etiquetaCero, x + 2, yPie + 3, { width: ANCHO_UTIL - 4, align: 'center', ellipsis: true });
+    } else if (anticipoNum > 0) {
       doc.text(
         `Total: ${formatearMoneda(totalNum)} | Saldo: ${formatearMoneda(saldoNum)}`,
         x + 2,
