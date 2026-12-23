@@ -298,9 +298,10 @@ const timbrarFactura = async (req, res) => {
     const total = (subtotal - descuentoTotal) + iva_trasladado;
 
     // 4. Armar el payload para el PAC
+    const folioSolicitud = Date.now().toString().slice(-6);
     const payloadFacte = {
       Serie: serie,
-      Folio: Date.now().toString().slice(-6),
+      Folio: folioSolicitud,
       RfcReceptor: ordenCliente.rfc,
       NombreReceptor: ordenCliente.nombre_completo,
       CPReceptor: ordenCliente.cp,
@@ -327,8 +328,9 @@ const timbrarFactura = async (req, res) => {
     }
 
     const { uuid, xml: xml_sat, pdfBase64, folio_generado } = respuestaPAC;
-    const num_factura = `FAC-${Date.now().toString().slice(-6)}`; 
-    const folioInterno = folio_generado || num_factura;
+    const num_factura = `FAC-${folioSolicitud}`;
+    const folioXmlMatch = xml_sat ? String(xml_sat).match(/\bFolio="([^"]+)"/i) : null;
+    const folioInterno = folio_generado || (folioXmlMatch ? folioXmlMatch[1] : folioSolicitud);
 
     // 6. Generación / guardado de PDF (priorizar el PDF oficial de FACTE si viene en base64)
     const nombrePdf = `${num_factura}.pdf`;
@@ -560,7 +562,7 @@ const cancelarFactura = async (req, res) => {
     await connection.beginTransaction();
 
     const [cfdiRows] = await connection.query(
-      `SELECT f.serie, f.num_factura, cfdi.uuid, cfdi.estatus_sat
+      `SELECT f.serie, f.num_factura, f.folio_interno, cfdi.uuid, cfdi.estatus_sat, cfdi.xml_sat
        FROM factura f
        JOIN cfdi_timbrado cfdi ON f.num_factura = cfdi.id_factura
        WHERE f.num_factura = ?`,
@@ -580,8 +582,7 @@ const cancelarFactura = async (req, res) => {
       return res.status(400).json({ exito: false, mensaje: 'La factura ya se encuentra cancelada previamente.' });
     }
 
-    const serieFactura = cfdi.serie || 'FAC';
-    const folioFactura = String(cfdi.num_factura || num_factura).replace(/^[A-Za-z]+-/, '');
+    const { serieFactura, folioFactura } = extraerSerieYFolioCfdi(cfdi);
 
     let folioSustitucion = '';
     if (motivo === '01') {
@@ -590,16 +591,15 @@ const cancelarFactura = async (req, res) => {
         return res.status(400).json({ exito: false, mensaje: 'El motivo 01 requiere el UUID de la factura de sustitución.' });
       }
       const [sustRows] = await connection.query(
-        `SELECT f.serie, f.num_factura
+        `SELECT f.serie, f.num_factura, f.folio_interno, cfdi.xml_sat
          FROM factura f
          JOIN cfdi_timbrado cfdi ON f.num_factura = cfdi.id_factura
          WHERE cfdi.uuid = ? LIMIT 1`,
         [uuid_sustitucion]
       );
       if (sustRows.length > 0) {
-        const sustSerie = sustRows[0].serie || 'FAC';
-        const sustFolio = String(sustRows[0].num_factura).replace(/^[A-Za-z]+-/, '');
-        folioSustitucion = `${sustSerie}|${sustFolio}`;
+        const sustInfo = extraerSerieYFolioCfdi(sustRows[0]);
+        folioSustitucion = `${sustInfo.serieFactura}|${sustInfo.folioFactura}`;
       } else {
         folioSustitucion = String(uuid_sustitucion).trim();
       }
@@ -613,11 +613,37 @@ const cancelarFactura = async (req, res) => {
     });
 
     if (!respuestaPAC.exito) {
+      if (respuestaPAC.enProcesoCancelacion) {
+        await connection.query(
+          `UPDATE cfdi_timbrado SET estatus_sat = 'EN_PROCESO_CANCELACION', codigo_estatus_sat = ? WHERE id_factura = ?`,
+          [String(respuestaPAC.mensaje || '105 - Cancelación en proceso SAT').slice(0, 45), num_factura]
+        );
+        await connection.commit();
+        return res.status(200).json({
+          exito: true,
+          enProceso: true,
+          mensaje: `La cancelación ya fue enviada a FACTE/SAT y está en proceso (${respuestaPAC.mensaje}). Usa "Sincronizar FACTE" para confirmar el acuse final.`
+        });
+      }
+
+      if (respuestaPAC.yaCancelado) {
+        await connection.query(`UPDATE factura SET estatus = 'CANCELADA' WHERE num_factura = ?`, [num_factura]);
+        await connection.query(
+          `UPDATE cfdi_timbrado SET estatus_sat = 'CANCELADO', codigo_estatus_sat = '104 - Cancelado previamente' WHERE id_factura = ?`,
+          [num_factura]
+        );
+        await connection.commit();
+        return res.status(200).json({
+          exito: true,
+          mensaje: `La factura ${num_factura} ya estaba cancelada en FACTE/SAT; estatus actualizado.`
+        });
+      }
+
       await connection.rollback();
       return res.status(400).json({
         exito: false,
         mensaje: 'El SAT/PAC rechazó la cancelación',
-        detalle: respuestaPAC.mensaje
+        detalle: `${respuestaPAC.mensaje} (Serie: ${serieFactura}, Folio: ${folioFactura})`
       });
     }
 
@@ -828,12 +854,150 @@ const actualizarClaveSatProducto = async (req, res) => {
   }
 };
 
+/**
+ * Extrae Serie y Folio reales del XML timbrado (fuente autoritativa de FACTE),
+ * con respaldo en `folio_interno` o `num_factura`.
+ */
+function extraerSerieYFolioCfdi(cfdi) {
+  const xmlStr = cfdi?.xml_sat ? String(cfdi.xml_sat) : '';
+  const serieMatch = xmlStr.match(/<cfdi:Comprobante[^>]*\bSerie="([^"]+)"/i);
+  const folioMatch = xmlStr.match(/<cfdi:Comprobante[^>]*\bFolio="([^"]+)"/i);
+
+  const serieFactura = (serieMatch && serieMatch[1]) || cfdi?.serie || 'FAC';
+  let folioFactura = '';
+
+  if (folioMatch && folioMatch[1]) {
+    folioFactura = String(folioMatch[1]).trim();
+  } else if (cfdi?.folio_interno && !String(cfdi.folio_interno).toUpperCase().startsWith('FAC-')) {
+    folioFactura = String(cfdi.folio_interno).trim();
+  } else {
+    folioFactura = String(cfdi?.folio_interno || cfdi?.num_factura || '').replace(/^[A-Za-z]+-/, '').trim();
+  }
+
+  return { serieFactura, folioFactura };
+}
+
+/**
+ * Consulta en FACTE (`conectorcd.php?wsdl`, cancelacion=0) el estatus vigente/cancelado
+ * de una factura y actualiza la base de datos y PDF/XML locales si aplica.
+ */
+async function consultarYActualizarRegistroFacte(cfdi) {
+  const { serieFactura, folioFactura } = extraerSerieYFolioCfdi(cfdi);
+  const resp = await pacService.consultarDocumento({ serie: serieFactura, folio: folioFactura });
+
+  let nuevoEstatusFactura = cfdi.estatus || 'VIGENTE';
+  let nuevoEstatusSat = cfdi.estatus_sat || 'VIGENTE';
+  const codigoMsg = String(resp.mensaje || resp.codigo || '').slice(0, 45);
+
+  if (resp.exito) {
+    nuevoEstatusFactura = 'VIGENTE';
+    nuevoEstatusSat = 'VIGENTE';
+    if (resp.pdfBase64) {
+      const facturasDir = path.join(__dirname, '../../public/facturas');
+      if (!fs.existsSync(facturasDir)) fs.mkdirSync(facturasDir, { recursive: true });
+      const pdfFile = path.join(facturasDir, `${path.basename(cfdi.num_factura)}.pdf`);
+      if (!fs.existsSync(pdfFile)) {
+        fs.writeFileSync(pdfFile, Buffer.from(resp.pdfBase64, 'base64'));
+      }
+    }
+    if (resp.xml && !cfdi.xml_sat) {
+      await pool.query('UPDATE cfdi_timbrado SET xml_sat = ? WHERE id_factura = ?', [resp.xml, cfdi.num_factura]);
+    }
+  } else if (resp.yaCancelado) {
+    nuevoEstatusFactura = 'CANCELADA';
+    nuevoEstatusSat = 'CANCELADO';
+  } else if (resp.enProcesoCancelacion) {
+    nuevoEstatusSat = 'EN_PROCESO_CANCELACION';
+  }
+
+  await pool.query('UPDATE factura SET estatus = ? WHERE num_factura = ?', [nuevoEstatusFactura, cfdi.num_factura]);
+  await pool.query(
+    'UPDATE cfdi_timbrado SET estatus_sat = ?, codigo_estatus_sat = ? WHERE id_factura = ?',
+    [nuevoEstatusSat, codigoMsg || nuevoEstatusSat, cfdi.num_factura]
+  );
+
+  return {
+    num_factura: cfdi.num_factura,
+    serie: serieFactura,
+    folio: folioFactura,
+    estatus: nuevoEstatusFactura,
+    estatus_sat: nuevoEstatusSat,
+    detalle_facte: resp.mensaje || resp.codigo || 'Consultado'
+  };
+}
+
+/**
+ * Sincroniza el estatus de una factura individual directamente con la API de FACTE.
+ * @route POST /api/facturacion/:num_factura/sincronizar-estatus
+ */
+const sincronizarEstatusFactura = async (req, res) => {
+  const { num_factura } = req.params;
+  try {
+    const [rows] = await pool.query(
+      `SELECT f.num_factura, f.serie, f.folio_interno, f.estatus, cfdi.estatus_sat, cfdi.xml_sat
+       FROM factura f
+       JOIN cfdi_timbrado cfdi ON f.num_factura = cfdi.id_factura
+       WHERE f.num_factura = ? LIMIT 1`,
+      [num_factura]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ exito: false, mensaje: 'Factura no encontrada.' });
+    }
+    const resultado = await consultarYActualizarRegistroFacte(rows[0]);
+    return res.status(200).json({
+      exito: true,
+      mensaje: `Estatus FACTE: ${resultado.estatus_sat} (${resultado.detalle_facte})`,
+      datos: resultado
+    });
+  } catch (error) {
+    console.error('Error al sincronizar estatus FACTE:', error);
+    return res.status(500).json({ exito: false, mensaje: 'Error al consultar estatus en FACTE.' });
+  }
+};
+
+/**
+ * Sincroniza el estatus contra FACTE de las facturas activas / en proceso más recientes.
+ * @route POST /api/facturacion/sincronizar-lote
+ */
+const sincronizarEstatusLote = async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT f.num_factura, f.serie, f.folio_interno, f.estatus, cfdi.estatus_sat, cfdi.xml_sat
+       FROM factura f
+       JOIN cfdi_timbrado cfdi ON f.num_factura = cfdi.id_factura
+       WHERE f.estatus != 'CANCELADA' OR cfdi.estatus_sat = 'EN_PROCESO_CANCELACION'
+       ORDER BY f.fecha DESC
+       LIMIT 20`
+    );
+
+    const resultados = [];
+    for (const row of rows) {
+      const r = await consultarYActualizarRegistroFacte(row).catch((e) => ({
+        num_factura: row.num_factura,
+        error: e.message
+      }));
+      resultados.push(r);
+    }
+
+    return res.status(200).json({
+      exito: true,
+      mensaje: `Se consultaron ${resultados.length} factura(s) en FACTE.`,
+      datos: resultados
+    });
+  } catch (error) {
+    console.error('Error al sincronizar lote FACTE:', error);
+    return res.status(500).json({ exito: false, mensaje: 'Error al sincronizar facturas con FACTE.' });
+  }
+};
+
 module.exports = {
   obtenerOrdenesParaFacturar,
   obtenerDetallesOrdenes,
   timbrarFactura,
   obtenerFacturasConFiltros,
   cancelarFactura,
+  sincronizarEstatusFactura,
+  sincronizarEstatusLote,
   descargarXML,
   descargarPDF,
   obtenerProductosSat,

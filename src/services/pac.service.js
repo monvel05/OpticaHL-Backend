@@ -40,6 +40,23 @@ function resolveUserField(client) {
   return 'username';
 }
 
+function resolveCancelFields(client) {
+  let motivoField = 'MotivoCancelacion';
+  let sustField = 'FolioSustitucion';
+  try {
+    const desc = JSON.stringify(client.describe() || {});
+    if (!desc.includes('"MotivoCancelacion"') && desc.includes('"motivo"')) {
+      motivoField = 'motivo';
+    }
+    if (!desc.includes('"FolioSustitucion"') && desc.includes('"folioSustitucion"')) {
+      sustField = 'folioSustitucion';
+    }
+  } catch (_) {
+    // Usar los nombres documentados en FACTE v6
+  }
+  return { motivoField, sustField };
+}
+
 /**
  * Resuelve la URL WSDL de FACTE según la operación solicitada:
  * - 'timbrado': CFDI sin complementos (conector.php?wsdl)
@@ -275,14 +292,15 @@ async function ejecutarConectorDescarga({ serie, folio, cancelacion = '0', motiv
 
         client.addHttpHeader('User-Agent', 'HospitalDeLentes-Backend/1.0');
         const userField = resolveUserField(client);
+        const { motivoField, sustField } = resolveCancelFields(client);
         const params = {
           [userField]: username,
           password,
           serie: String(serie || 'FAC').trim(),
           folio: String(folio || '').trim(),
           cancelacion: String(cancelacion),
-          motivo: String(motivo || ''),
-          folioSustitucion: String(folioSustitucion || '')
+          [motivoField]: String(motivo || ''),
+          [sustField]: String(folioSustitucion || '')
         };
 
         const callOptions = { timeout: timeoutMs };
@@ -306,22 +324,30 @@ async function ejecutarConectorDescarga({ serie, folio, cancelacion = '0', motiv
     const pdf64 = getValue(resObj?.pdf64);
 
     // Según documentación FACTE v6 (4.6): códigos 200..205 indican éxito
-    const esExito = /^20[0-5]\b/.test(codEstatus.trim());
+    const codigoLimpio = codEstatus.trim();
+    const esExito = /^20[0-5]\b/.test(codigoLimpio);
     if (esExito) {
       return {
         exito: true,
-        codigo: codEstatus,
-        mensaje: codEstatus,
+        codigo: codigoLimpio,
+        mensaje: codigoLimpio,
+        estadoSat: cancelacion === '1' ? 'CANCELADO' : 'VIGENTE',
         xml: xml64 && xml64 !== 'Error' ? Buffer.from(xml64, 'base64').toString('utf-8') : '',
         pdfBase64: pdf64 && pdf64 !== 'Error' ? pdf64 : ''
       };
     }
 
-    const msgError = codEstatus || getValue(resObj?.mensaje) || 'FACTE rechazó la solicitud.';
+    const msgError = codigoLimpio || getValue(resObj?.mensaje) || 'FACTE rechazó la solicitud.';
+    const yaCancelado = /^104\b/.test(codigoLimpio) || /cancelad[oa]\s+previamente/i.test(msgError);
+    const enProcesoCancelacion = /^105\b/.test(codigoLimpio) || /orden\s+de\s+cancelaci[oó]n/i.test(msgError);
+
     if (!allowMock) {
       return {
         exito: false,
-        codigo: codEstatus || 'PAC_ERROR',
+        yaCancelado,
+        enProcesoCancelacion,
+        estadoSat: yaCancelado ? 'CANCELADO' : (enProcesoCancelacion ? 'EN_PROCESO_CANCELACION' : undefined),
+        codigo: codigoLimpio || 'PAC_ERROR',
         mensaje: msgError
       };
     }

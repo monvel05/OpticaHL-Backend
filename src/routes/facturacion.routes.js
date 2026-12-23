@@ -22,6 +22,10 @@ router.get('/obtenerFacturas', checkRole(['ADMINISTRADOR', 'CONTADOR', 'CAJA', '
 router.get('/productos-sat', checkRole(['ADMINISTRADOR', 'CONTADOR']), facturacionController.obtenerProductosSat);
 router.put('/productos-sat/:id_articulo', checkRole(['ADMINISTRADOR', 'CONTADOR']), facturacionController.actualizarClaveSatProducto);
 
+// Sincronizar estatus de facturas contra FACTE (en lote o individual)
+router.post('/sincronizar-lote', checkRole(['ADMINISTRADOR', 'CONTADOR', 'CAJA', 'CAJER@', 'MOSTRADOR']), facturacionController.sincronizarEstatusLote);
+router.post('/:num_factura/sincronizar-estatus', checkRole(['ADMINISTRADOR', 'CONTADOR', 'CAJA', 'CAJER@', 'MOSTRADOR']), facturacionController.sincronizarEstatusFactura);
+
 // Ruta para cancelar una factura 
 router.put('/:num_factura/cancelar', checkRole(['ADMINISTRADOR', 'CONTADOR', 'CAJA']), facturacionController.cancelarFactura);
 
